@@ -36,9 +36,9 @@ func TestRedact(t *testing.T) {
 		},
 		{
 			name:      "inline password parameter",
-			input:     "failed connect user=reid password=topsecret&retry=1",
-			wantSub:   []string{"user=reid", "password=[REDACTED]&retry=1"},
-			forbidSub: []string{"topsecret"},
+			input:     `failed connect user=reid password=topsecret&retry=1 password="quoted secret" password='single secret'`,
+			wantSub:   []string{"user=reid", "password=[REDACTED]&retry=1", `password="[REDACTED]"`, `password='[REDACTED]'`},
+			forbidSub: []string{"topsecret", "quoted secret", "single secret"},
 		},
 		{
 			name:      "r2ware token prefixes",
