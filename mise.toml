@@ -1,0 +1,11 @@
+[tasks.build]
+description = "Build the pfly CLI binary"
+run = "go build -o bin/pfly ./cmd/pfly"
+
+[tasks.test]
+description = "Run unit and race tests"
+run = "go test -race ./..."
+
+[tasks.lint]
+description = "Run Go static checks"
+run = "go vet ./..."

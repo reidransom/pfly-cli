@@ -1,0 +1,132 @@
+package execx
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+)
+
+// EffectivePath returns a PATH string with ~/.local/bin and mise shims prepended
+// in priority order without duplicates.
+func EffectivePath(home, miseDataDir, xdgDataHome, currentPath string) string {
+	var localBin string
+	if home != "" {
+		localBin = filepath.Join(home, ".local", "bin")
+	}
+
+	var miseShims string
+	switch {
+	case miseDataDir != "":
+		miseShims = filepath.Join(miseDataDir, "shims")
+	case xdgDataHome != "":
+		miseShims = filepath.Join(xdgDataHome, "mise", "shims")
+	case home != "":
+		miseShims = filepath.Join(home, ".local", "share", "mise", "shims")
+	}
+
+	var candidates []string
+	if localBin != "" {
+		candidates = append(candidates, localBin)
+	}
+	if miseShims != "" {
+		candidates = append(candidates, miseShims)
+	}
+	if currentPath != "" {
+		candidates = append(candidates, filepath.SplitList(currentPath)...)
+	}
+
+	seen := make(map[string]struct{}, len(candidates))
+	result := make([]string, 0, len(candidates))
+	for _, entry := range candidates {
+		if entry == "" {
+			continue
+		}
+		clean := filepath.Clean(entry)
+		if _, exists := seen[clean]; exists {
+			continue
+		}
+		seen[clean] = struct{}{}
+		result = append(result, clean)
+	}
+
+	return strings.Join(result, string(os.PathListSeparator))
+}
+
+// LookPathIn searches for an executable named file in the directories named by pathEnv.
+func LookPathIn(file, pathEnv string) (string, error) {
+	if file == "" {
+		return "", &exec.Error{Name: file, Err: exec.ErrNotFound}
+	}
+	if strings.ContainsRune(file, os.PathSeparator) || strings.ContainsRune(file, '/') {
+		if isExecutableFile(file) {
+			return file, nil
+		}
+		return "", &exec.Error{Name: file, Err: exec.ErrNotFound}
+	}
+
+	for _, dir := range filepath.SplitList(pathEnv) {
+		if dir == "" {
+			dir = "."
+		}
+		candidate := filepath.Join(dir, file)
+		if isExecutableFile(candidate) {
+			return candidate, nil
+		}
+	}
+	return "", &exec.Error{Name: file, Err: exec.ErrNotFound}
+}
+
+func isExecutableFile(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	if info.IsDir() {
+		return false
+	}
+	return info.Mode()&0o111 != 0
+}
+
+// MergeEnv returns a copy of base with KEY=VALUE entries in overrides replacing existing keys
+// or appending new ones.
+func MergeEnv(base []string, overrides ...string) []string {
+	out := make([]string, 0, len(base)+len(overrides))
+	index := make(map[string]int, len(base)+len(overrides))
+
+	apply := func(entry string) {
+		k, _, ok := strings.Cut(entry, "=")
+		if !ok || k == "" {
+			return
+		}
+		if idx, exists := index[k]; exists {
+			out[idx] = entry
+			return
+		}
+		index[k] = len(out)
+		out = append(out, entry)
+	}
+
+	for _, entry := range base {
+		apply(entry)
+	}
+	for _, entry := range overrides {
+		apply(entry)
+	}
+	return out
+}
+
+// EnvValue looks up key in an environment slice (KEY=VALUE entries).
+// If key appears multiple times, the last value wins.
+func EnvValue(env []string, key string) (string, bool) {
+	prefix := key + "="
+	found := false
+	var val string
+	for _, entry := range env {
+		if strings.HasPrefix(entry, prefix) {
+			val = entry[len(prefix):]
+			found = true
+		}
+	}
+	return val, found
+}
