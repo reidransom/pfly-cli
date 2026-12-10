@@ -1,0 +1,777 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/reidransom/pfly-cli/internal/auth"
+	"github.com/reidransom/pfly-cli/internal/doctor"
+	"github.com/reidransom/pfly-cli/internal/execx"
+	"github.com/reidransom/pfly-cli/internal/gitx"
+	"github.com/reidransom/pfly-cli/internal/misex"
+	"github.com/reidransom/pfly-cli/internal/output"
+)
+
+type spyBrowser struct {
+	urls []string
+	err  error
+}
+
+func (s *spyBrowser) Open(_ context.Context, rawURL string) error {
+	s.urls = append(s.urls, rawURL)
+	return s.err
+}
+
+type spyAuthService struct {
+	loginCalls  []auth.LoginOptions
+	logoutCalls []string
+	loginRes    auth.LoginResult
+	loginErr    error
+}
+
+func (s *spyAuthService) Login(_ context.Context, opts auth.LoginOptions) (auth.LoginResult, error) {
+	s.loginCalls = append(s.loginCalls, opts)
+	if s.loginErr != nil {
+		return auth.LoginResult{}, s.loginErr
+	}
+	res := s.loginRes
+	if res.Origin == "" {
+		res.Origin = opts.Origin
+	}
+	return res, nil
+}
+
+func (s *spyAuthService) Logout(_ context.Context, origin string) (auth.LogoutResult, error) {
+	s.logoutCalls = append(s.logoutCalls, origin)
+	return auth.LogoutResult{Origin: origin}, nil
+}
+
+func isolatedToolEnv(t *testing.T, homeDir string) []string {
+	t.Helper()
+	return execx.MergeEnv(os.Environ(),
+		"HOME="+homeDir,
+		"XDG_CONFIG_HOME="+filepath.Join(homeDir, ".config"),
+		"XDG_DATA_HOME="+filepath.Join(homeDir, ".local", "share"),
+		"XDG_STATE_HOME="+filepath.Join(homeDir, ".local", "state"),
+		"XDG_CACHE_HOME="+filepath.Join(homeDir, ".cache"),
+		"MISE_DATA_DIR="+filepath.Join(homeDir, ".local", "share", "mise"),
+		"MISE_STATE_DIR="+filepath.Join(homeDir, ".local", "state", "mise"),
+		"MISE_CACHE_DIR="+filepath.Join(homeDir, ".cache", "mise"),
+		"MISE_CONFIG_DIR="+filepath.Join(homeDir, ".config", "mise"),
+		"MISE_GLOBAL_CONFIG_FILE="+filepath.Join(homeDir, ".config", "mise", "config.toml"),
+		"MISE_TRUSTED_CONFIG_PATHS=",
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL="+filepath.Join(homeDir, ".gitconfig"),
+		"GIT_AUTHOR_NAME=Test User",
+		"GIT_AUTHOR_EMAIL=test@example.com",
+		"GIT_COMMITTER_NAME=Test User",
+		"GIT_COMMITTER_EMAIL=test@example.com",
+		"R2WARE_GIT_NO_BROWSER=",
+	)
+}
+
+func requireRealGitAndMise(t *testing.T) {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available on PATH")
+	}
+	if _, err := exec.LookPath("mise"); err != nil {
+		t.Skip("mise not available on PATH")
+	}
+}
+
+func runGitOrFail(t *testing.T, env []string, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v in %s failed: %v\n%s", args, dir, err, string(out))
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func createBareFixtureRepo(t *testing.T, env []string, slug, miseTOML string) (barePath string) {
+	t.Helper()
+	root := t.TempDir()
+	barePath = filepath.Join(root, slug+".git")
+	seedDir := filepath.Join(root, "seed")
+
+	if err := os.MkdirAll(seedDir, 0o755); err != nil {
+		t.Fatalf("mkdir seed: %v", err)
+	}
+	runGitOrFail(t, env, root, "init", "--bare", "--initial-branch=main", barePath)
+	runGitOrFail(t, env, seedDir, "init", "--initial-branch=main")
+	if err := os.WriteFile(filepath.Join(seedDir, "index.html"), []byte("<h1>Hello Website</h1>\n"), 0o644); err != nil {
+		t.Fatalf("write index.html: %v", err)
+	}
+	if miseTOML != "" {
+		if err := os.WriteFile(filepath.Join(seedDir, "mise.toml"), []byte(miseTOML), 0o644); err != nil {
+			t.Fatalf("write mise.toml: %v", err)
+		}
+	}
+	runGitOrFail(t, env, seedDir, "add", ".")
+	runGitOrFail(t, env, seedDir, "commit", "-m", "initial site")
+	runGitOrFail(t, env, seedDir, "remote", "add", "origin", barePath)
+	runGitOrFail(t, env, seedDir, "push", "-u", "origin", "main")
+	return barePath
+}
+
+func createLocalFixtureRepo(t *testing.T, env []string, miseTOML string) string {
+	t.Helper()
+	repoDir := filepath.Join(t.TempDir(), "site")
+	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+		t.Fatalf("mkdir site: %v", err)
+	}
+	runGitOrFail(t, env, repoDir, "init", "--initial-branch=main")
+	if err := os.WriteFile(filepath.Join(repoDir, "index.html"), []byte("<h1>Local Site</h1>\n"), 0o644); err != nil {
+		t.Fatalf("write index.html: %v", err)
+	}
+	if miseTOML != "" {
+		if err := os.WriteFile(filepath.Join(repoDir, "mise.toml"), []byte(miseTOML), 0o644); err != nil {
+			t.Fatalf("write mise.toml: %v", err)
+		}
+	}
+	runGitOrFail(t, env, repoDir, "add", ".")
+	runGitOrFail(t, env, repoDir, "commit", "-m", "initial commit")
+	return repoDir
+}
+
+func compliantMiseTOML(previewURL, deployMarker string) string {
+	return fmt.Sprintf(`[tasks.preview]
+description = "Start Local Preview"
+run = '''
+echo "starting preview server on stderr" >&2
+printf '{"url":%q}\n'
+'''
+
+[tasks.status]
+description = "Inspect website status"
+run = '''
+echo "checking status on stderr" >&2
+printf '{"local_preview":{"running":true,"url":%q},"shared_preview":null,"live_website":null}\n'
+'''
+
+[tasks.deploy]
+description = "Deploy website"
+run = '''
+touch %q
+printf '{"url":"https://example.com","branch":"preview","environment":"preview"}\n'
+'''
+`, previewURL, previewURL, deployMarker)
+}
+
+func newIsolatedApp(env []string, cwd string, opener *spyBrowser, authSvc AuthService) (*App, *bytes.Buffer, *bytes.Buffer) {
+	var stdout, stderr bytes.Buffer
+	app := &App{
+		Runner:      execx.NewOSRunner(env),
+		AuthService: authSvc,
+		Browser:     opener,
+		Stdout:      &stdout,
+		Stderr:      &stderr,
+		Getenv:      func(k string) string { v, _ := execx.EnvValue(env, k); return v },
+		Environ:     func() []string { return env },
+		Getwd:       func() (string, error) { return cwd, nil },
+	}
+	return app, &stdout, &stderr
+}
+
+func assertNoGitOrMiseJargon(t *testing.T, text string) {
+	t.Helper()
+	lower := strings.ToLower(text)
+	for _, forbidden := range []string{"git", "mise", "clone", "branch", "checkout", "commit", "push"} {
+		if strings.Contains(lower, forbidden) {
+			t.Errorf("human output contains technical jargon %q:\n%s", forbidden, text)
+		}
+	}
+}
+
+func TestEndToEnd_OpenAndPreviewWithBareRepoAndRealMise(t *testing.T) {
+	requireRealGitAndMise(t)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	homeDir := t.TempDir()
+	env := isolatedToolEnv(t, homeDir)
+	deployMarker := filepath.Join(t.TempDir(), "deploy-was-called")
+	bareRepo := createBareFixtureRepo(t, env, "my-site", compliantMiseTOML(srv.URL, deployMarker))
+	workParent := t.TempDir()
+
+	// 1. pfly open <bare-repo> --no-browser clones into ./my-site, switches to preview,
+	// trusts root mise.toml, runs mise install + preview, and prints PRD §9 human output.
+	browserSpy := &spyBrowser{}
+	authSpy := &spyAuthService{}
+	app, stdout, stderr := newIsolatedApp(env, workParent, browserSpy, authSpy)
+	code := ExecuteCommand(NewRootCommand(app), app, []string{"open", bareRepo, "--no-browser"})
+	if code != 0 {
+		t.Fatalf("pfly open failed (code %d): stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+	if stderr.Len() != 0 {
+		t.Errorf("expected empty stderr in default mode, got %q", stderr.String())
+	}
+	if len(authSpy.loginCalls) != 0 {
+		t.Errorf("local bare repo should not trigger r2ware login, got calls: %+v", authSpy.loginCalls)
+	}
+	if len(browserSpy.urls) != 0 {
+		t.Errorf("--no-browser should suppress browser launch, got %v", browserSpy.urls)
+	}
+
+	out := stdout.String()
+	for _, want := range []string{
+		"✓ Preparing your website workspace",
+		"✓ Installing required tools",
+		"✓ Downloading your website",
+		"✓ Starting Local Preview",
+		"Your website is ready to edit.",
+		"Local Preview: " + srv.URL,
+		"Your Live Website has not changed.",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("stdout missing %q:\n%s", want, out)
+		}
+	}
+	assertNoGitOrMiseJargon(t, out)
+
+	clonedDir := filepath.Join(workParent, "my-site")
+	branch := runGitOrFail(t, env, clonedDir, "symbolic-ref", "--short", "HEAD")
+	if branch != "preview" {
+		t.Fatalf("cloned repo branch = %q, want preview", branch)
+	}
+
+	// 2. Edit a file inside ./my-site, then re-run pfly open <bare-repo> --no-browser
+	// to verify workspace reuse without overwriting edits.
+	indexPath := filepath.Join(clonedDir, "index.html")
+	editedContent := "<h1>Edited By Owner</h1>\n"
+	if err := os.WriteFile(indexPath, []byte(editedContent), 0o644); err != nil {
+		t.Fatalf("write local edit: %v", err)
+	}
+
+	app2, stdout2, stderr2 := newIsolatedApp(env, workParent, &spyBrowser{}, authSpy)
+	code = ExecuteCommand(NewRootCommand(app2), app2, []string{"open", bareRepo, "--no-browser"})
+	if code != 0 {
+		t.Fatalf("re-run pfly open failed (code %d): stdout=%q stderr=%q", code, stdout2.String(), stderr2.String())
+	}
+	gotContent, err := os.ReadFile(indexPath)
+	if err != nil {
+		t.Fatalf("read index.html: %v", err)
+	}
+	if string(gotContent) != editedContent {
+		t.Fatalf("local edit was overwritten: got %q, want %q", string(gotContent), editedContent)
+	}
+
+	// 3. pfly open <bare-repo> --json emits structured envelope and never opens browser.
+	browserSpyJSON := &spyBrowser{}
+	app3, stdout3, stderr3 := newIsolatedApp(env, workParent, browserSpyJSON, authSpy)
+	code = ExecuteCommand(NewRootCommand(app3), app3, []string{"open", bareRepo, "--json"})
+	if code != 0 {
+		t.Fatalf("pfly open --json failed (code %d): stdout=%q stderr=%q", code, stdout3.String(), stderr3.String())
+	}
+	if stderr3.Len() != 0 {
+		t.Errorf("stderr should be empty in --json mode, got %q", stderr3.String())
+	}
+	if len(browserSpyJSON.urls) != 0 {
+		t.Errorf("--json mode should not open browser, got %v", browserSpyJSON.urls)
+	}
+	var openPayload map[string]any
+	if err := json.Unmarshal(stdout3.Bytes(), &openPayload); err != nil {
+		t.Fatalf("open --json invalid JSON: %v\nraw: %q", err, stdout3.String())
+	}
+	if openPayload["ok"] != true ||
+		openPayload["command"] != "open" ||
+		openPayload["workspace"] != clonedDir ||
+		openPayload["branch"] != "preview" ||
+		openPayload["local_preview_url"] != srv.URL ||
+		openPayload["live_website_changed"] != false {
+		t.Errorf("unexpected open --json payload: %+v", openPayload)
+	}
+
+	// 4. pfly open without --no-browser launches browser with preview URL.
+	browserSpyOpen := &spyBrowser{}
+	app4, _, stderr4 := newIsolatedApp(env, workParent, browserSpyOpen, authSpy)
+	code = ExecuteCommand(NewRootCommand(app4), app4, []string{"open", bareRepo})
+	if code != 0 {
+		t.Fatalf("pfly open (with browser) failed (code %d): stderr=%q", code, stderr4.String())
+	}
+	if len(browserSpyOpen.urls) != 1 || browserSpyOpen.urls[0] != srv.URL {
+		t.Errorf("expected browser opened once with %q, got %v", srv.URL, browserSpyOpen.urls)
+	}
+
+	// 5. pfly preview --no-browser (human mode) from inside cloned workspace.
+	browserSpyPreview := &spyBrowser{}
+	app5, stdout5, stderr5 := newIsolatedApp(env, clonedDir, browserSpyPreview, authSpy)
+	code = ExecuteCommand(NewRootCommand(app5), app5, []string{"preview", "--no-browser"})
+	if code != 0 {
+		t.Fatalf("pfly preview failed (code %d): stdout=%q stderr=%q", code, stdout5.String(), stderr5.String())
+	}
+	if stderr5.Len() != 0 {
+		t.Errorf("expected empty stderr for preview, got %q", stderr5.String())
+	}
+	if len(browserSpyPreview.urls) != 0 {
+		t.Errorf("--no-browser should suppress browser launch, got %v", browserSpyPreview.urls)
+	}
+	previewOut := stdout5.String()
+	for _, want := range []string{
+		"✓ Starting Local Preview",
+		"Local Preview: " + srv.URL,
+		"Your Live Website has not changed.",
+	} {
+		if !strings.Contains(previewOut, want) {
+			t.Errorf("preview stdout missing %q:\n%s", want, previewOut)
+		}
+	}
+	assertNoGitOrMiseJargon(t, previewOut)
+
+	// 6. pfly preview --no-browser --json returns Local Preview URL and live_website_changed: false.
+	app6, stdout6, stderr6 := newIsolatedApp(env, clonedDir, &spyBrowser{}, authSpy)
+	code = ExecuteCommand(NewRootCommand(app6), app6, []string{"preview", "--no-browser", "--json"})
+	if code != 0 {
+		t.Fatalf("pfly preview --json failed (code %d): stdout=%q stderr=%q", code, stdout6.String(), stderr6.String())
+	}
+	if stderr6.Len() != 0 {
+		t.Errorf("stderr should be empty in preview --json mode, got %q", stderr6.String())
+	}
+	var previewPayload map[string]any
+	if err := json.Unmarshal(stdout6.Bytes(), &previewPayload); err != nil {
+		t.Fatalf("preview --json invalid JSON: %v\nraw: %q", err, stdout6.String())
+	}
+	if previewPayload["ok"] != true ||
+		previewPayload["command"] != "preview" ||
+		previewPayload["workspace"] != clonedDir ||
+		previewPayload["branch"] != "preview" ||
+		previewPayload["local_preview_url"] != srv.URL ||
+		previewPayload["live_website_changed"] != false {
+		t.Errorf("unexpected preview --json payload: %+v", previewPayload)
+	}
+
+	// Confirm deploy was never invoked during open or preview.
+	if _, err := os.Stat(deployMarker); !os.IsNotExist(err) {
+		t.Fatalf("deploy task should never be invoked by open or preview")
+	}
+}
+
+func TestEndToEnd_PreviewSwitchesOffMainAndRejectsUnsafeStates(t *testing.T) {
+	requireRealGitAndMise(t)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	homeDir := t.TempDir()
+	env := isolatedToolEnv(t, homeDir)
+	deployMarker := filepath.Join(t.TempDir(), "deploy-marker")
+	repoDir := createLocalFixtureRepo(t, env, compliantMiseTOML(srv.URL, deployMarker))
+
+	// Initially on main; pfly preview --dir <repoDir> switches to preview automatically.
+	app, stdout, stderr := newIsolatedApp(env, t.TempDir(), &spyBrowser{}, nil)
+	code := ExecuteCommand(NewRootCommand(app), app, []string{"preview", "--dir", repoDir, "--no-browser", "--json"})
+	if code != 0 {
+		t.Fatalf("preview from main failed (code %d): stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+	if got := runGitOrFail(t, env, repoDir, "symbolic-ref", "--short", "HEAD"); got != "preview" {
+		t.Fatalf("expected branch switched to preview, got %q", got)
+	}
+
+	// Switch back to main and introduce an uncommitted change; preview should fail safely with dirty_worktree.
+	runGitOrFail(t, env, repoDir, "checkout", "main")
+	if err := os.WriteFile(filepath.Join(repoDir, "index.html"), []byte("dirty\n"), 0o644); err != nil {
+		t.Fatalf("write dirty file: %v", err)
+	}
+
+	app2, stdout2, stderr2 := newIsolatedApp(env, repoDir, &spyBrowser{}, nil)
+	code = ExecuteCommand(NewRootCommand(app2), app2, []string{"preview", "--no-browser", "--json"})
+	if code == 0 {
+		t.Fatalf("expected failure on dirty worktree while on main, stdout=%q", stdout2.String())
+	}
+	if stderr2.Len() != 0 {
+		t.Errorf("expected empty stderr in --json mode, got %q", stderr2.String())
+	}
+	var envErr output.ErrorEnvelope
+	if err := json.Unmarshal(stdout2.Bytes(), &envErr); err != nil {
+		t.Fatalf("invalid error JSON: %v\nraw: %q", err, stdout2.String())
+	}
+	if envErr.OK || envErr.Command != "preview" || envErr.Error.Code != gitx.CodeDirtyWorktree {
+		t.Errorf("unexpected dirty_worktree envelope: %+v", envErr)
+	}
+
+	// Non-git directory returns not_git_repo.
+	notRepo := t.TempDir()
+	app3, stdout3, _ := newIsolatedApp(env, notRepo, &spyBrowser{}, nil)
+	code = ExecuteCommand(NewRootCommand(app3), app3, []string{"preview", "--no-browser", "--json"})
+	if code == 0 {
+		t.Fatalf("expected failure outside git repo")
+	}
+	envErr = output.ErrorEnvelope{}
+	if err := json.Unmarshal(stdout3.Bytes(), &envErr); err != nil {
+		t.Fatalf("invalid error JSON: %v\nraw: %q", err, stdout3.String())
+	}
+	if envErr.Error.Code != gitx.CodeNotGitRepo {
+		t.Errorf("error code = %q, want %q", envErr.Error.Code, gitx.CodeNotGitRepo)
+	}
+}
+
+func TestEndToEnd_DoctorCompliantAndFailureModes(t *testing.T) {
+	requireRealGitAndMise(t)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	// Allocate a guaranteed-closed loopback TCP port for unreachable URL testing.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	closedURL := "http://" + ln.Addr().String()
+	_ = ln.Close()
+
+	t.Run("compliant repo passes all 6 checks without modifying branch or calling deploy", func(t *testing.T) {
+		homeDir := t.TempDir()
+		env := isolatedToolEnv(t, homeDir)
+		deployMarker := filepath.Join(t.TempDir(), "deploy-invoked")
+		repoDir := createLocalFixtureRepo(t, env, compliantMiseTOML(srv.URL, deployMarker))
+
+		// Human mode.
+		app, stdout, stderr := newIsolatedApp(env, repoDir, nil, nil)
+		code := ExecuteCommand(NewRootCommand(app), app, []string{"doctor"})
+		if code != 0 {
+			t.Fatalf("pfly doctor failed (code %d): stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+		}
+		if stderr.Len() != 0 {
+			t.Errorf("expected empty stderr, got %q", stderr.String())
+		}
+		for _, checkName := range []string{
+			doctor.CheckGitRepo,
+			doctor.CheckMiseTOML,
+			doctor.CheckMiseInstall,
+			doctor.CheckRequiredTasks,
+			doctor.CheckTaskPreview,
+			doctor.CheckTaskStatus,
+		} {
+			if !strings.Contains(stdout.String(), "✓ "+checkName+":") {
+				t.Errorf("human doctor output missing passing check %q:\n%s", checkName, stdout.String())
+			}
+		}
+		if !strings.Contains(stdout.String(), "All repository checks passed.") {
+			t.Errorf("human doctor output missing pass summary:\n%s", stdout.String())
+		}
+
+		// JSON mode.
+		appJSON, stdoutJSON, stderrJSON := newIsolatedApp(env, repoDir, nil, nil)
+		code = ExecuteCommand(NewRootCommand(appJSON), appJSON, []string{"doctor", "--json"})
+		if code != 0 {
+			t.Fatalf("pfly doctor --json failed (code %d): stdout=%q stderr=%q", code, stdoutJSON.String(), stderrJSON.String())
+		}
+		if stderrJSON.Len() != 0 {
+			t.Errorf("expected empty stderr in --json mode, got %q", stderrJSON.String())
+		}
+		var docResp struct {
+			OK              bool           `json:"ok"`
+			Command         string         `json:"command"`
+			RepoRoot        string         `json:"repo_root"`
+			LocalPreviewURL string         `json:"local_preview_url"`
+			Checks          []doctor.Check `json:"checks"`
+		}
+		if err := json.Unmarshal(stdoutJSON.Bytes(), &docResp); err != nil {
+			t.Fatalf("doctor --json invalid JSON: %v\nraw: %q", err, stdoutJSON.String())
+		}
+		if !docResp.OK || docResp.Command != "doctor" || docResp.LocalPreviewURL != srv.URL || len(docResp.Checks) != 6 {
+			t.Fatalf("unexpected doctor --json response: %+v", docResp)
+		}
+		for _, c := range docResp.Checks {
+			if !c.Passed {
+				t.Errorf("check %q failed unexpectedly: %+v", c.Name, c)
+			}
+		}
+
+		// Verify deploy was NEVER invoked and Git branch was NOT mutated.
+		if _, err := os.Stat(deployMarker); !os.IsNotExist(err) {
+			t.Fatalf("pfly doctor MUST NEVER invoke mise run deploy")
+		}
+		if branch := runGitOrFail(t, env, repoDir, "symbolic-ref", "--short", "HEAD"); branch != "main" {
+			t.Fatalf("pfly doctor mutated git branch to %q, want main", branch)
+		}
+	})
+
+	failureCases := []struct {
+		name           string
+		miseTOML       string
+		wantFailedName string
+		wantHintSubstr string
+	}{
+		{
+			name: "missing status task",
+			miseTOML: fmt.Sprintf(`[tasks.preview]
+run = '''printf '{"url":%q}\n''''
+
+[tasks.deploy]
+run = "echo deploy"
+`, srv.URL),
+			wantFailedName: doctor.CheckRequiredTasks,
+			wantHintSubstr: "[tasks.status]",
+		},
+		{
+			name: "missing deploy task",
+			miseTOML: fmt.Sprintf(`[tasks.preview]
+run = '''printf '{"url":%q}\n''''
+
+[tasks.status]
+run = '''printf '{"local_preview":{"running":true,"url":%q}}\n''''
+`, srv.URL, srv.URL),
+			wantFailedName: doctor.CheckRequiredTasks,
+			wantHintSubstr: "[tasks.deploy]",
+		},
+		{
+			name: "preview writes non-JSON noise to stdout",
+			miseTOML: fmt.Sprintf(`[tasks.preview]
+run = '''
+echo "Building website..."
+printf '{"url":%q}\n'
+'''
+
+[tasks.status]
+run = '''printf '{"local_preview":{"running":true,"url":%q}}\n''''
+
+[tasks.deploy]
+run = "echo deploy"
+`, srv.URL, srv.URL),
+			wantFailedName: doctor.CheckTaskPreview,
+			wantHintSubstr: "stdout",
+		},
+		{
+			name: "preview returns unreachable URL",
+			miseTOML: fmt.Sprintf(`[tasks.preview]
+run = '''printf '{"url":%q}\n''''
+
+[tasks.status]
+run = '''printf '{"local_preview":{"running":true,"url":%q}}\n''''
+
+[tasks.deploy]
+run = "echo deploy"
+`, closedURL, closedURL),
+			wantFailedName: doctor.CheckTaskPreview,
+			wantHintSubstr: "listening",
+		},
+		{
+			name: "status returns invalid JSON",
+			miseTOML: fmt.Sprintf(`[tasks.preview]
+run = '''printf '{"url":%q}\n''''
+
+[tasks.status]
+run = "echo not-json"
+
+[tasks.deploy]
+run = "echo deploy"
+`, srv.URL),
+			wantFailedName: doctor.CheckTaskStatus,
+			wantHintSubstr: "valid status JSON",
+		},
+		{
+			name: "status reports local_preview.running == false",
+			miseTOML: fmt.Sprintf(`[tasks.preview]
+run = '''printf '{"url":%q}\n''''
+
+[tasks.status]
+run = '''printf '{"local_preview":{"running":false}}\n''''
+
+[tasks.deploy]
+run = "echo deploy"
+`, srv.URL),
+			wantFailedName: doctor.CheckTaskStatus,
+			wantHintSubstr: "local_preview.running = true",
+		},
+	}
+
+	for _, tc := range failureCases {
+		t.Run(tc.name, func(t *testing.T) {
+			homeDir := t.TempDir()
+			env := isolatedToolEnv(t, homeDir)
+			repoDir := createLocalFixtureRepo(t, env, tc.miseTOML)
+
+			// Human mode exits non-zero and prints failing check + hint.
+			app, stdout, stderr := newIsolatedApp(env, repoDir, nil, nil)
+			code := ExecuteCommand(NewRootCommand(app), app, []string{"doctor", "--timeout", "10s"})
+			if code == 0 {
+				t.Fatalf("expected non-zero exit code, got 0; stdout=%q", stdout.String())
+			}
+			if stderr.Len() != 0 {
+				t.Errorf("expected no duplicate stderr after rendered checklist, got %q", stderr.String())
+			}
+			if !strings.Contains(stdout.String(), "✗ "+tc.wantFailedName+":") {
+				t.Errorf("human output missing failing check %q:\n%s", tc.wantFailedName, stdout.String())
+			}
+			if !strings.Contains(stdout.String(), "Hint:") || !strings.Contains(stdout.String(), tc.wantHintSubstr) {
+				t.Errorf("human output missing hint %q:\n%s", tc.wantHintSubstr, stdout.String())
+			}
+
+			// JSON mode exits non-zero and emits ONE valid JSON object with ok=false and checks[].
+			appJSON, stdoutJSON, stderrJSON := newIsolatedApp(env, repoDir, nil, nil)
+			code = ExecuteCommand(NewRootCommand(appJSON), appJSON, []string{"doctor", "--json", "--timeout", "10s"})
+			if code == 0 {
+				t.Fatalf("expected non-zero exit code in --json mode, got 0")
+			}
+			if stderrJSON.Len() != 0 {
+				t.Errorf("expected empty stderr in --json mode, got %q", stderrJSON.String())
+			}
+
+			var docResp struct {
+				OK      bool                `json:"ok"`
+				Command string              `json:"command"`
+				Checks  []doctor.Check      `json:"checks"`
+				Error   *output.ErrorDetail `json:"error"`
+			}
+			if err := json.Unmarshal(stdoutJSON.Bytes(), &docResp); err != nil {
+				t.Fatalf("doctor --json emitted invalid or multi-object JSON: %v\nraw: %q", err, stdoutJSON.String())
+			}
+			if docResp.OK {
+				t.Fatalf("expected ok=false, got true")
+			}
+			if docResp.Command != "doctor" || docResp.Error == nil || docResp.Error.Code != "doctor_failed" {
+				t.Fatalf("unexpected error envelope fields: %+v", docResp)
+			}
+
+			var foundFailed bool
+			for _, c := range docResp.Checks {
+				if c.Name == tc.wantFailedName && !c.Passed {
+					foundFailed = true
+					if !strings.Contains(c.Hint, tc.wantHintSubstr) {
+						t.Errorf("check %q hint = %q, want substring %q", c.Name, c.Hint, tc.wantHintSubstr)
+					}
+				}
+			}
+			if !foundFailed {
+				t.Errorf("expected check %q to fail in checks: %+v", tc.wantFailedName, docResp.Checks)
+			}
+		})
+	}
+}
+
+func TestNeedsR2wareAuth(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want bool
+	}{
+		{"expfly", true},
+		{"https://r2ware.dev/git/expfly.git", true},
+		{"https://src.r2ware.dev/org/expfly.git", true},
+		{"https://github.com/org/repo.git", false},
+		{"git@r2ware.dev:org/expfly.git", false},
+		{"file:///tmp/expfly.git", false},
+		{"/tmp/expfly.git", false},
+	}
+
+	for _, tc := range cases {
+		target, err := gitx.ParseRepoTarget(tc.raw, gitx.DefaultOrigin)
+		if err != nil {
+			t.Fatalf("ParseRepoTarget(%q): %v", tc.raw, err)
+		}
+		if got := needsR2wareAuth(target); got != tc.want {
+			t.Errorf("needsR2wareAuth(%q) = %v, want %v (target=%+v)", tc.raw, got, tc.want, target)
+		}
+	}
+}
+
+func TestOpenCommand_TriggersAuthForR2wareSlug(t *testing.T) {
+	authSpy := &spyAuthService{
+		loginErr: errors.New("cancelled by user"),
+	}
+
+	tmp := t.TempDir()
+	runner := &cliFakeRunner{
+		paths: map[string]string{
+			"mise": "/usr/local/bin/mise",
+			"git":  "/usr/bin/git",
+		},
+		handler: func(spec execx.Spec) (execx.Result, error) {
+			if len(spec.Args) == 1 && spec.Args[0] == "--version" {
+				return execx.Result{Stdout: "1.0.0\n"}, nil
+			}
+			return execx.Result{ExitCode: 1}, fmt.Errorf("unexpected command: %s %v", spec.Name, spec.Args)
+		},
+	}
+
+	var stdout, stderr bytes.Buffer
+	env := []string{"HOME=" + tmp, "PATH=/usr/local/bin:/usr/bin"}
+	app := &App{
+		Runner:      runner,
+		AuthService: authSpy,
+		Stdout:      &stdout,
+		Stderr:      &stderr,
+		GOOS:        "linux",
+		Getenv:      func(k string) string { v, _ := execx.EnvValue(env, k); return v },
+		Environ:     func() []string { return env },
+		Getwd:       func() (string, error) { return tmp, nil },
+	}
+
+	code := ExecuteCommand(NewRootCommand(app), app, []string{"open", "expfly", "--no-browser", "--json"})
+	if code == 0 {
+		t.Fatalf("expected failure when auth fails")
+	}
+	if len(authSpy.loginCalls) != 1 || authSpy.loginCalls[0].Origin != auth.DefaultOrigin || !authSpy.loginCalls[0].NoBrowser {
+		t.Fatalf("unexpected auth login calls: %+v", authSpy.loginCalls)
+	}
+
+	var envErr output.ErrorEnvelope
+	if err := json.Unmarshal(stdout.Bytes(), &envErr); err != nil {
+		t.Fatalf("invalid JSON error: %v\nraw: %q", err, stdout.String())
+	}
+	if envErr.Error.Code != "login_failed" {
+		t.Errorf("error code = %q, want login_failed", envErr.Error.Code)
+	}
+}
+
+func TestTranslateErrorMappings(t *testing.T) {
+	gitCases := []struct {
+		code string
+		want string
+	}{
+		{gitx.CodeInvalidRepoTarget, "Invalid website repository."},
+		{gitx.CodeInvalidBranchName, "Invalid working version name."},
+		{gitx.CodeNotGitRepo, "This folder is not a website workspace."},
+		{gitx.CodeNoOrigin, "This workspace is not connected to an online website repository."},
+		{gitx.CodeRepoMismatch, "Target folder already contains a different website."},
+		{gitx.CodeTargetNotEmpty, "Target folder already exists and is not empty."},
+		{gitx.CodeDetachedHead, "Workspace is not on a working version."},
+		{gitx.CodeDirtyWorktree, "Your website has unsaved local changes."},
+	}
+	for _, tc := range gitCases {
+		got := translateError(&gitx.Error{Code: tc.code, Message: "raw git msg", Details: "raw detail"}, "fallback", "fallback msg")
+		if got.Code != tc.code || got.Message != tc.want || got.Details != "raw detail" {
+			t.Errorf("gitx %s => (%q, %q, %q), want (%q, %q, raw detail)", tc.code, got.Code, got.Message, got.Details, tc.code, tc.want)
+		}
+	}
+
+	miseCases := []struct {
+		code string
+		want string
+	}{
+		{misex.CodeMissingMiseTOML, "Website workspace is missing its project configuration."},
+		{misex.CodeMiseTrustFailed, "Could not prepare your website workspace."},
+		{misex.CodeMiseInstall, "Could not install required tools."},
+		{misex.CodeMiseTasksFailed, "Could not inspect website tasks."},
+		{misex.CodePreviewFailed, "Could not start Local Preview."},
+		{misex.CodeStatusFailed, "Could not inspect website status."},
+	}
+	for _, tc := range miseCases {
+		got := translateError(&misex.Error{Code: tc.code, Message: "raw mise msg", Details: "stderr output"}, "fallback", "fallback msg")
+		if got.Code != tc.code || got.Message != tc.want || got.Details != "stderr output" {
+			t.Errorf("misex %s => (%q, %q, %q), want (%q, %q, stderr output)", tc.code, got.Code, got.Message, got.Details, tc.code, tc.want)
+		}
+	}
+}

@@ -1,5 +1,13 @@
 package cli
 
+import (
+	"errors"
+	"strings"
+
+	"github.com/reidransom/pfly-cli/internal/gitx"
+	"github.com/reidransom/pfly-cli/internal/misex"
+)
+
 // CLIError represents a structured user-facing CLI failure with an error code,
 // human message, optional details, and process exit code.
 type CLIError struct {
@@ -7,6 +15,7 @@ type CLIError struct {
 	Message  string
 	Details  string
 	ExitCode int
+	Silent   bool
 	Err      error
 }
 
@@ -41,6 +50,13 @@ func (e *CLIError) WithExitCode(code int) *CLIError {
 	return e
 }
 
+// WithSilent marks the error as already rendered by the command so ExecuteCommand
+// returns its exit code without printing a duplicate error message or JSON envelope.
+func (e *CLIError) WithSilent() *CLIError {
+	e.Silent = true
+	return e
+}
+
 // EffectiveExitCode returns ExitCode when positive, otherwise 1.
 func (e *CLIError) EffectiveExitCode() int {
 	if e != nil && e.ExitCode > 0 {
@@ -69,4 +85,77 @@ func (e *CLIError) Unwrap() error {
 		return nil
 	}
 	return e.Err
+}
+
+func translateError(err error, fallbackCode, fallbackMessage string) *CLIError {
+	if err == nil {
+		return nil
+	}
+	var existing *CLIError
+	if errors.As(err, &existing) {
+		return existing
+	}
+
+	var gitErr *gitx.Error
+	if errors.As(err, &gitErr) {
+		code := gitErr.Code
+		if code == "" {
+			code = fallbackCode
+		}
+		msg := fallbackMessage
+		switch gitErr.Code {
+		case gitx.CodeInvalidRepoTarget:
+			msg = "Invalid website repository."
+		case gitx.CodeInvalidBranchName:
+			msg = "Invalid working version name."
+		case gitx.CodeNotGitRepo:
+			msg = "This folder is not a website workspace."
+		case gitx.CodeNoOrigin:
+			msg = "This workspace is not connected to an online website repository."
+		case gitx.CodeRepoMismatch:
+			msg = "Target folder already contains a different website."
+		case gitx.CodeTargetNotEmpty:
+			msg = "Target folder already exists and is not empty."
+		case gitx.CodeDetachedHead:
+			msg = "Workspace is not on a working version."
+		case gitx.CodeDirtyWorktree:
+			msg = "Your website has unsaved local changes."
+		}
+		return WrapError(code, msg, err).WithDetails(firstNonEmpty(gitErr.Details, gitErr.Message, gitErr.Error()))
+	}
+
+	var miseErr *misex.Error
+	if errors.As(err, &miseErr) {
+		code := miseErr.Code
+		if code == "" {
+			code = fallbackCode
+		}
+		msg := fallbackMessage
+		switch miseErr.Code {
+		case misex.CodeMissingMiseTOML:
+			msg = "Website workspace is missing its project configuration."
+		case misex.CodeMiseTrustFailed:
+			msg = "Could not prepare your website workspace."
+		case misex.CodeMiseInstall:
+			msg = "Could not install required tools."
+		case misex.CodeMiseTasksFailed:
+			msg = "Could not inspect website tasks."
+		case misex.CodePreviewFailed:
+			msg = "Could not start Local Preview."
+		case misex.CodeStatusFailed:
+			msg = "Could not inspect website status."
+		}
+		return WrapError(code, msg, err).WithDetails(firstNonEmpty(miseErr.Details, miseErr.Message, miseErr.Error()))
+	}
+
+	return WrapError(fallbackCode, fallbackMessage, err).WithDetails(err.Error())
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
 }

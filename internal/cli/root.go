@@ -5,11 +5,14 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/reidransom/pfly-cli/internal/auth"
+	"github.com/reidransom/pfly-cli/internal/bootstrap"
+	"github.com/reidransom/pfly-cli/internal/browser"
 	"github.com/reidransom/pfly-cli/internal/execx"
 	"github.com/reidransom/pfly-cli/internal/output"
 )
@@ -33,11 +36,13 @@ type App struct {
 	Printer     *output.Printer
 	Runner      execx.Runner
 	AuthService AuthService
+	Browser     browser.Opener
 	Stdin       io.Reader
 	Stdout      io.Writer
 	Stderr      io.Writer
 	Getenv      func(string) string
 	Environ     func() []string
+	Getwd       func() (string, error)
 	GOOS        string
 }
 
@@ -93,6 +98,66 @@ func (a *App) NoBrowser() bool {
 	return strings.TrimSpace(a.Getenv("R2WARE_GIT_NO_BROWSER")) == "1"
 }
 
+func (a *App) baseEnv() []string {
+	if a.Environ != nil {
+		return a.Environ()
+	}
+	if osRunner, ok := a.Runner.(*execx.OSRunner); ok && osRunner != nil && osRunner.BaseEnv != nil {
+		return osRunner.BaseEnv
+	}
+	return os.Environ()
+}
+
+func (a *App) newBootstrapper() *bootstrap.Bootstrapper {
+	return bootstrap.New(bootstrap.Options{
+		Runner:  a.Runner,
+		Printer: a.Printer,
+		GOOS:    a.GOOS,
+		Env:     a.baseEnv(),
+	})
+}
+
+func (a *App) browserOpener(env []string) browser.Opener {
+	if a.Browser != nil {
+		return a.Browser
+	}
+	return browser.New(browser.Options{
+		Runner:    a.Runner,
+		Printer:   a.Printer,
+		GOOS:      a.GOOS,
+		Env:       env,
+		Getenv:    a.Getenv,
+		NoBrowser: a.NoBrowser(),
+		JSON:      a.Printer.IsJSON(),
+	})
+}
+
+func (a *App) workingDir() (string, error) {
+	if a.Getwd != nil {
+		return a.Getwd()
+	}
+	return os.Getwd()
+}
+
+func (a *App) resolveDir(dir string) (string, error) {
+	trimmed := strings.TrimSpace(dir)
+	if trimmed == "" {
+		wd, err := a.workingDir()
+		if err != nil {
+			return "", err
+		}
+		return filepath.Clean(wd), nil
+	}
+	if filepath.IsAbs(trimmed) {
+		return filepath.Clean(trimmed), nil
+	}
+	wd, err := a.workingDir()
+	if err != nil {
+		return filepath.Abs(trimmed)
+	}
+	return filepath.Clean(filepath.Join(wd, trimmed)), nil
+}
+
 // NewRootCommand constructs the root pfly Cobra command with persistent flags.
 func NewRootCommand(app *App) *cobra.Command {
 	if app == nil {
@@ -121,6 +186,9 @@ func NewRootCommand(app *App) *cobra.Command {
 	cmd.AddCommand(
 		newLoginCommand(app),
 		newLogoutCommand(app),
+		newOpenCommand(app),
+		newPreviewCommand(app),
+		newDoctorCommand(app),
 	)
 
 	return cmd
@@ -160,6 +228,9 @@ func ExecuteCommand(root *cobra.Command, app *App, args []string) int {
 
 	var cliErr *CLIError
 	if errors.As(err, &cliErr) {
+		if cliErr.Silent {
+			return cliErr.EffectiveExitCode()
+		}
 		code := cliErr.Code
 		if code == "" {
 			code = "cli_error"

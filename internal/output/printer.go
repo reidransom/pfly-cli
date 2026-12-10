@@ -122,6 +122,12 @@ func (p *Printer) Verbosef(format string, args ...any) {
 // SuccessJSON encodes a single redacted JSON object to stdout containing
 // "ok": true, optional "command", and all fields from payload merged at top level.
 func (p *Printer) SuccessJSON(command string, payload any) error {
+	return p.EnvelopeJSON(true, command, payload)
+}
+
+// EnvelopeJSON encodes a single redacted JSON object to stdout containing
+// "ok", optional "command", and all fields from payload merged at top level.
+func (p *Printer) EnvelopeJSON(ok bool, command string, payload any) error {
 	obj := make(map[string]any)
 	if payload != nil {
 		raw, err := json.Marshal(payload)
@@ -141,7 +147,7 @@ func (p *Printer) SuccessJSON(command string, payload any) error {
 		}
 	}
 
-	obj["ok"] = true
+	obj["ok"] = ok
 	if command != "" {
 		obj["command"] = Redact(command)
 	}

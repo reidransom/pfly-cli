@@ -56,12 +56,12 @@ func TestExecuteHumanAndJSONWithVerbose(t *testing.T) {
 		}
 		root := NewRootCommand(app)
 		root.AddCommand(&cobra.Command{
-			Use: "preview",
+			Use: "sample",
 			RunE: func(_ *cobra.Command, _ []string) error {
 				app.Printer.Step("Starting Local Preview")
 				app.Printer.Verbosef("running mise with Authorization: Bearer r2g_tok123")
 				if app.Printer.IsJSON() {
-					return app.Printer.SuccessJSON("preview", map[string]any{
+					return app.Printer.SuccessJSON("sample", map[string]any{
 						"local_preview_url":    "http://127.0.0.1:4000",
 						"live_website_changed": false,
 					})
@@ -75,7 +75,7 @@ func TestExecuteHumanAndJSONWithVerbose(t *testing.T) {
 
 	t.Run("human default", func(t *testing.T) {
 		app, root, stdout, stderr := newTestCLI()
-		code := ExecuteCommand(root, app, []string{"preview"})
+		code := ExecuteCommand(root, app, []string{"sample"})
 		if code != 0 {
 			t.Fatalf("exit code = %d, want 0", code)
 		}
@@ -90,7 +90,7 @@ func TestExecuteHumanAndJSONWithVerbose(t *testing.T) {
 
 	t.Run("json and verbose combined keeps stdout valid JSON", func(t *testing.T) {
 		app, root, stdout, stderr := newTestCLI()
-		code := ExecuteCommand(root, app, []string{"preview", "--json", "-v"})
+		code := ExecuteCommand(root, app, []string{"sample", "--json", "-v"})
 		if code != 0 {
 			t.Fatalf("exit code = %d, want 0", code)
 		}
@@ -99,7 +99,7 @@ func TestExecuteHumanAndJSONWithVerbose(t *testing.T) {
 		if err := json.Unmarshal(stdout.Bytes(), &payload); err != nil {
 			t.Fatalf("stdout is not valid JSON: %v\nraw: %q", err, stdout.String())
 		}
-		if payload["ok"] != true || payload["command"] != "preview" {
+		if payload["ok"] != true || payload["command"] != "sample" {
 			t.Fatalf("unexpected payload: %+v", payload)
 		}
 		if payload["local_preview_url"] != "http://127.0.0.1:4000" {
@@ -126,7 +126,7 @@ func TestExecuteErrorPropagationAndJSONEnvelope(t *testing.T) {
 		}
 		root := NewRootCommand(app)
 		root.AddCommand(&cobra.Command{
-			Use: "preview",
+			Use: "sample",
 			RunE: func(_ *cobra.Command, _ []string) error {
 				return errToReturn
 			},
@@ -143,7 +143,7 @@ func TestExecuteErrorPropagationAndJSONEnvelope(t *testing.T) {
 		}
 
 		app, root, stdout, stderr := newFailingCLI(cliErr)
-		code := ExecuteCommand(root, app, []string{"preview", "--json"})
+		code := ExecuteCommand(root, app, []string{"sample", "--json"})
 		if code != 2 {
 			t.Fatalf("exit code = %d, want 2", code)
 		}
@@ -158,8 +158,8 @@ func TestExecuteErrorPropagationAndJSONEnvelope(t *testing.T) {
 		if env.OK {
 			t.Errorf("env.OK = true, want false")
 		}
-		if env.Command != "preview" {
-			t.Errorf("env.Command = %q, want preview", env.Command)
+		if env.Command != "sample" {
+			t.Errorf("env.Command = %q, want sample", env.Command)
 		}
 		if env.Error.Code != "preview_failed" {
 			t.Errorf("env.Error.Code = %q, want preview_failed", env.Error.Code)
@@ -178,7 +178,7 @@ func TestExecuteErrorPropagationAndJSONEnvelope(t *testing.T) {
 			WithExitCode(3)
 
 		app, root, stdout, stderr := newFailingCLI(cliErr)
-		code := ExecuteCommand(root, app, []string{"preview"})
+		code := ExecuteCommand(root, app, []string{"sample"})
 		if code != 3 {
 			t.Fatalf("exit code = %d, want 3", code)
 		}

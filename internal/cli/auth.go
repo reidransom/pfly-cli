@@ -8,7 +8,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/reidransom/pfly-cli/internal/auth"
-	"github.com/reidransom/pfly-cli/internal/execx"
 )
 
 type loginJSONOutput struct {
@@ -25,20 +24,19 @@ type logoutJSONOutput struct {
 }
 
 func (a *App) authService() AuthService {
+	return a.authServiceWithBootstrapper(nil)
+}
+
+func (a *App) authServiceWithBootstrapper(bs auth.Bootstrapper) AuthService {
 	if a.AuthService != nil {
 		return a.AuthService
 	}
-	var env []string
-	if a.Environ != nil {
-		env = a.Environ()
-	} else if osRunner, ok := a.Runner.(*execx.OSRunner); ok && osRunner != nil && osRunner.BaseEnv != nil {
-		env = osRunner.BaseEnv
-	}
 	return auth.New(auth.Options{
-		Runner:  a.Runner,
-		Printer: a.Printer,
-		GOOS:    a.GOOS,
-		Env:     env,
+		Runner:       a.Runner,
+		Printer:      a.Printer,
+		Bootstrapper: bs,
+		GOOS:         a.GOOS,
+		Env:          a.baseEnv(),
 	})
 }
 
