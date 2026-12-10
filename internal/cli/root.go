@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -8,9 +9,16 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/reidransom/pfly-cli/internal/auth"
 	"github.com/reidransom/pfly-cli/internal/execx"
 	"github.com/reidransom/pfly-cli/internal/output"
 )
+
+// AuthService handles account login and logout operations.
+type AuthService interface {
+	Login(ctx context.Context, opts auth.LoginOptions) (auth.LoginResult, error)
+	Logout(ctx context.Context, origin string) (auth.LogoutResult, error)
+}
 
 // GlobalFlags holds persistent CLI flags shared across all pfly commands.
 type GlobalFlags struct {
@@ -21,13 +29,16 @@ type GlobalFlags struct {
 
 // App bundles shared CLI state, I/O streams, and dependencies for commands.
 type App struct {
-	Flags   GlobalFlags
-	Printer *output.Printer
-	Runner  execx.Runner
-	Stdin   io.Reader
-	Stdout  io.Writer
-	Stderr  io.Writer
-	Getenv  func(string) string
+	Flags       GlobalFlags
+	Printer     *output.Printer
+	Runner      execx.Runner
+	AuthService AuthService
+	Stdin       io.Reader
+	Stdout      io.Writer
+	Stderr      io.Writer
+	Getenv      func(string) string
+	Environ     func() []string
+	GOOS        string
 }
 
 // NewApp constructs an App configured with standard OS streams and dependencies.
@@ -106,6 +117,11 @@ func NewRootCommand(app *App) *cobra.Command {
 	pf.BoolVar(&app.Flags.JSON, "json", false, "Output structured JSON to stdout")
 	pf.BoolVarP(&app.Flags.Verbose, "verbose", "v", false, "Emit redacted diagnostic details to stderr")
 	pf.BoolVar(&app.Flags.NoBrowser, "no-browser", false, "Do not open a browser automatically")
+
+	cmd.AddCommand(
+		newLoginCommand(app),
+		newLogoutCommand(app),
+	)
 
 	return cmd
 }
