@@ -266,6 +266,7 @@ func (b *Bootstrapper) ensureGit(ctx context.Context, misePath string) (string, 
 	res, err := b.runner.Run(ctx, execx.Spec{
 		Name: misePath,
 		Args: []string{"use", "-g", GitDistBackend},
+		Dir:  b.homeDir,
 		Env:  b.EffectiveEnv(),
 	})
 	if err != nil {
@@ -368,6 +369,7 @@ func (b *Bootstrapper) miseWhich(ctx context.Context, misePath, tool string) (st
 	res, err := b.runner.Run(ctx, execx.Spec{
 		Name: misePath,
 		Args: []string{"which", tool},
+		Dir:  b.homeDir,
 		Env:  b.EffectiveEnv(),
 	})
 	if err != nil {

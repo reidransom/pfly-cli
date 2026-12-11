@@ -37,6 +37,7 @@ func (f fakeFileInfo) Sys() any           { return nil }
 type recordedCall struct {
 	Name  string
 	Args  []string
+	Dir   string
 	Env   []string
 	Stdin string
 }
@@ -87,6 +88,7 @@ func (f *fakeRunner) Run(_ context.Context, spec execx.Spec) (execx.Result, erro
 	call := recordedCall{
 		Name:  spec.Name,
 		Args:  slices.Clone(spec.Args),
+		Dir:   spec.Dir,
 		Env:   slices.Clone(spec.Env),
 		Stdin: stdinText,
 	}
@@ -878,6 +880,81 @@ func TestEnsureR2wareAuthHelperGuardsDarwinGitStub(t *testing.T) {
 	for _, c := range runner.Calls() {
 		if c.Name == "/usr/bin/git" {
 			t.Fatalf("/usr/bin/git stub was invoked: %v", c.Args)
+		}
+	}
+}
+
+func TestGlobalMiseInstallsUseHomeDirAndDisableMinReleaseAgeForHelper(t *testing.T) {
+	home := "/home/alice"
+	misePath := "/home/alice/.local/bin/mise"
+	gitPath := "/home/alice/.local/share/mise/shims/git"
+	helperPath := "/home/alice/.local/share/mise/shims/git-credential-r2ware"
+
+	var gitInstallDir string
+	var helperInstallDir string
+	var helperInstallMinAge string
+	var miseWhichDirs []string
+
+	var runner *fakeRunner
+	runner = newFakeRunner(map[string]string{
+		"mise": misePath,
+	}, func(call recordedCall) (execx.Result, error) {
+		switch {
+		case call.Name == misePath && slices.Equal(call.Args, []string{"--version"}):
+			return execx.Result{Stdout: "2026.12.6\n"}, nil
+		case call.Name == misePath && slices.Equal(call.Args, []string{"use", "-g", GitDistBackend}):
+			gitInstallDir = call.Dir
+			return execx.Result{Stdout: "installed\n"}, nil
+		case call.Name == misePath && slices.Equal(call.Args, []string{"which", "git"}):
+			miseWhichDirs = append(miseWhichDirs, call.Dir)
+			runner.SetPath("git", gitPath)
+			return execx.Result{Stdout: gitPath + "\n"}, nil
+		case call.Name == gitPath && slices.Equal(call.Args, []string{"--version"}):
+			return execx.Result{Stdout: "git version 2.54.0\n"}, nil
+		case call.Name == misePath && slices.Equal(call.Args, []string{"use", "-g", CredentialHelperBackend}):
+			helperInstallDir = call.Dir
+			helperInstallMinAge, _ = execx.EnvValue(call.Env, "MISE_MINIMUM_RELEASE_AGE")
+			return execx.Result{Stdout: "installed\n"}, nil
+		case call.Name == misePath && slices.Equal(call.Args, []string{"which", credentialHelperBinary}):
+			miseWhichDirs = append(miseWhichDirs, call.Dir)
+			runner.SetPath(credentialHelperBinary, helperPath)
+			return execx.Result{Stdout: helperPath + "\n"}, nil
+		case call.Name == gitPath && slices.Equal(call.Args, []string{"config", "--global", "--get-all", "credential.https://r2ware.dev.helper"}):
+			return execx.Result{Stdout: "\nr2ware\n"}, nil
+		default:
+			return execx.Result{ExitCode: 1}, fmt.Errorf("unexpected call: %s %v", call.Name, call.Args)
+		}
+	})
+
+	b := New(Options{
+		Runner:  runner,
+		GOOS:    "linux",
+		HomeDir: home,
+		Env:     []string{"HOME=" + home, "PATH=/usr/bin"},
+	})
+
+	if _, err := b.EnsureBaseTools(context.Background()); err != nil {
+		t.Fatalf("EnsureBaseTools error: %v", err)
+	}
+	if _, err := b.EnsureR2wareAuthHelper(context.Background(), "https://r2ware.dev"); err != nil {
+		t.Fatalf("EnsureR2wareAuthHelper error: %v", err)
+	}
+
+	if gitInstallDir != home {
+		t.Errorf("git-dist mise use Dir = %q, want %q", gitInstallDir, home)
+	}
+	if helperInstallDir != home {
+		t.Errorf("credential helper mise use Dir = %q, want %q", helperInstallDir, home)
+	}
+	if helperInstallMinAge != "0" {
+		t.Errorf("credential helper MISE_MINIMUM_RELEASE_AGE = %q, want %q", helperInstallMinAge, "0")
+	}
+	if len(miseWhichDirs) != 2 {
+		t.Fatalf("expected 2 mise which calls, got %d", len(miseWhichDirs))
+	}
+	for i, dir := range miseWhichDirs {
+		if dir != home {
+			t.Errorf("mise which call %d Dir = %q, want %q", i, dir, home)
 		}
 	}
 }

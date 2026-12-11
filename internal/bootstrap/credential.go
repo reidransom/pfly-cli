@@ -114,7 +114,8 @@ func (b *Bootstrapper) ensureCredentialHelperBinary(ctx context.Context) (string
 	res, err := b.runner.Run(ctx, execx.Spec{
 		Name: misePath,
 		Args: []string{"use", "-g", CredentialHelperBackend},
-		Env:  b.EffectiveEnv(),
+		Dir:  b.homeDir,
+		Env:  execx.MergeEnv(b.EffectiveEnv(), "MISE_MINIMUM_RELEASE_AGE=0"),
 	})
 	if err != nil {
 		return "", false, formatCmdError("install "+credentialHelperBinary, res, err)
