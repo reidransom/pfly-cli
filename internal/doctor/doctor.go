@@ -17,16 +17,21 @@ import (
 
 // Contract check identifiers executed in order by Doctor.Run.
 const (
-	CheckGitRepo       = "git_repo"
-	CheckMiseTOML      = "mise_toml"
-	CheckMiseInstall   = "mise_install"
-	CheckRequiredTasks = "required_tasks"
-	CheckTaskPreview   = "task_preview"
-	CheckTaskStatus    = "task_status"
+	CheckGitRepo          = "git_repo"
+	CheckMiseTOML         = "mise_toml"
+	CheckMiseInstall      = "mise_install"
+	CheckRequiredTasks    = "required_tasks"
+	CheckTaskPreview      = "task_preview"
+	CheckTaskLocalStatus  = "task_local_status"
+	CheckTaskRemoteStatus = "task_remote_status"
 )
 
-// RequiredTasks lists the mise tasks required by the pFly repository contract.
-var RequiredTasks = []string{"preview", "status", "deploy"}
+var requiredTaskNames = []string{
+	misex.TaskPreview,
+	misex.TaskLocalStatus,
+	misex.TaskRemoteStatus,
+	misex.TaskDeploy,
+}
 
 // Check describes the outcome of a single repository contract check.
 type Check struct {
@@ -56,7 +61,8 @@ type MiseClient interface {
 	PrepareWorkspace(ctx context.Context, repoRoot string) error
 	ListTasks(ctx context.Context, repoRoot string) ([]string, error)
 	RunPreview(ctx context.Context, repoRoot string, timeout time.Duration) (misex.PreviewResult, error)
-	RunStatus(ctx context.Context, repoRoot string, timeout time.Duration) (misex.StatusResult, error)
+	RunLocalStatus(ctx context.Context, repoRoot string, timeout time.Duration) (misex.LocalPreviewStatus, error)
+	RunRemoteStatus(ctx context.Context, repoRoot string, timeout time.Duration) (misex.RemoteStatusResult, error)
 }
 
 // ReachabilityFunc probes whether a preview URL is reachable within timeout.
@@ -118,12 +124,12 @@ func New(opts Options) *Doctor {
 	}
 }
 
-// Run executes the 6 repository contract checks in repoDir using default OS clients.
+// Run executes repository contract checks in repoDir using default OS clients.
 func Run(ctx context.Context, repoDir string, timeout time.Duration) Report {
 	return New(Options{}).Run(ctx, repoDir, timeout)
 }
 
-// Run executes the 6 repository contract checks in order without modifying Git branches
+// Run executes all 7 repository contract checks in order without modifying Git branches
 // or invoking `mise run deploy`.
 func (d *Doctor) Run(ctx context.Context, repoDir string, timeout time.Duration) Report {
 	if ctx == nil {
@@ -144,7 +150,7 @@ func (d *Doctor) Run(ctx context.Context, repoDir string, timeout time.Duration)
 	dir = filepath.Clean(dir)
 
 	report := Report{
-		Checks: make([]Check, 0, 6),
+		Checks: make([]Check, 0, 7),
 	}
 
 	addCheck := func(c Check) {
@@ -178,7 +184,7 @@ func (d *Doctor) Run(ctx context.Context, repoDir string, timeout time.Duration)
 			Name:    CheckMiseTOML,
 			Passed:  false,
 			Message: errorSummary(err, fmt.Sprintf("Root mise.toml was not found in %s.", repoRoot)),
-			Hint:    "Add a mise.toml file at the repository root defining [tasks.preview], [tasks.status], and [tasks.deploy].",
+			Hint:    "Add a mise.toml file at the repository root defining [tasks.preview], [tasks.local-status], [tasks.remote-status], and [tasks.deploy].",
 		})
 		return report
 	}
@@ -211,7 +217,7 @@ func (d *Doctor) Run(ctx context.Context, repoDir string, timeout time.Duration)
 			Name:    CheckRequiredTasks,
 			Passed:  false,
 			Message: errorSummary(err, "Could not list mise tasks."),
-			Hint:    "Ensure `mise tasks --json` succeeds in the repository root and lists preview, status, and deploy.",
+			Hint:    "Ensure `mise tasks --json` succeeds in the repository root.",
 		})
 		return report
 	}
@@ -222,33 +228,37 @@ func (d *Doctor) Run(ctx context.Context, repoDir string, timeout time.Duration)
 	}
 
 	var missing []string
-	for _, req := range RequiredTasks {
+	for _, req := range requiredTaskNames {
 		if !taskSet[req] {
 			missing = append(missing, req)
 		}
 	}
 	if len(missing) > 0 {
+		sections := make([]string, len(missing))
+		for i, name := range missing {
+			sections[i] = fmt.Sprintf("[tasks.%s]", name)
+		}
 		addCheck(Check{
 			Name:    CheckRequiredTasks,
 			Passed:  false,
-			Message: fmt.Sprintf("Missing required mise tasks: %s.", strings.Join(missing, ", ")),
-			Hint:    fmt.Sprintf("Define %s in root mise.toml.", formatTaskHeaders(missing)),
+			Message: fmt.Sprintf("Missing required mise task(s): %s.", strings.Join(missing, ", ")),
+			Hint:    fmt.Sprintf("Define %s in root mise.toml.", strings.Join(sections, ", ")),
 		})
 	} else {
 		addCheck(Check{
 			Name:    CheckRequiredTasks,
 			Passed:  true,
-			Message: "Required tasks defined: preview, status, deploy.",
+			Message: "Required tasks (preview, local-status, remote-status, deploy) are defined.",
 		})
 	}
 
 	// 5. task_preview
-	if !taskSet["preview"] {
+	if !taskSet[misex.TaskPreview] {
 		addCheck(Check{
 			Name:    CheckTaskPreview,
 			Passed:  false,
-			Message: "Task `preview` is not defined in root mise.toml.",
-			Hint:    `Define [tasks.preview] in root mise.toml that starts Local Preview and prints {"url": "http://127.0.0.1:<port>"} JSON to stdout.`,
+			Message: "Cannot verify preview task because `preview` is not defined.",
+			Hint:    `Add [tasks.preview] to root mise.toml so it starts Local Preview and prints {"url": "http://..."} to stdout.`,
 		})
 	} else {
 		previewRes, previewErr := d.mise.RunPreview(ctx, repoRoot, timeout)
@@ -282,44 +292,70 @@ func (d *Doctor) Run(ctx context.Context, repoDir string, timeout time.Duration)
 		}
 	}
 
-	// 6. task_status
-	if !taskSet["status"] {
+	// 6. task_local_status
+	if !taskSet[misex.TaskLocalStatus] {
 		addCheck(Check{
-			Name:    CheckTaskStatus,
+			Name:    CheckTaskLocalStatus,
 			Passed:  false,
-			Message: "Task `status` is not defined in root mise.toml.",
-			Hint:    `Define [tasks.status] in root mise.toml that prints status JSON containing {"local_preview": {"running": true, "url": "..."}} to stdout.`,
+			Message: "Cannot verify local-status task because `local-status` is not defined.",
+			Hint:    `Add [tasks.local-status] to root mise.toml (for example, jigyll status --json) printing {"running": true, "url": "..."} to stdout.`,
 		})
 	} else {
-		statusRes, statusErr := d.mise.RunStatus(ctx, repoRoot, timeout)
-		if statusErr != nil {
+		localRes, localErr := d.mise.RunLocalStatus(ctx, repoRoot, timeout)
+		if localErr != nil {
 			addCheck(Check{
-				Name:    CheckTaskStatus,
+				Name:    CheckTaskLocalStatus,
 				Passed:  false,
-				Message: errorSummary(statusErr, "Status task failed."),
-				Hint:    `Ensure [tasks.status] exits 0, sends logs to stderr, and prints valid status JSON containing {"local_preview": {"running": true, "url": "..."}} to stdout.`,
+				Message: errorSummary(localErr, "Local status task failed."),
+				Hint:    `Ensure [tasks.local-status] exits 0, sends logs to stderr, and prints valid JSON {"running": true, "url": "..."} to stdout.`,
 			})
-		} else if statusRes.LocalPreview == nil || !statusRes.LocalPreview.Running {
+		} else if !localRes.Running {
 			addCheck(Check{
-				Name:    CheckTaskStatus,
+				Name:    CheckTaskLocalStatus,
 				Passed:  false,
-				Message: "Status task reported local_preview.running == false after starting preview.",
-				Hint:    "Ensure [tasks.preview] keeps the Local Preview server running and [tasks.status] detects it and reports local_preview.running = true.",
+				Message: "Local status task reported running == false after starting preview.",
+				Hint:    "Ensure [tasks.preview] keeps the Local Preview server running and [tasks.local-status] detects it and reports running = true.",
 			})
 		} else {
-			msg := "Status task reported Local Preview running."
-			if statusRes.LocalPreview.URL != "" {
-				msg = fmt.Sprintf("Status task reported Local Preview running at %s.", statusRes.LocalPreview.URL)
+			msg := "Local status task reported Local Preview running."
+			if localRes.URL != "" {
+				msg = fmt.Sprintf("Local status task reported Local Preview running at %s.", localRes.URL)
 			}
 			addCheck(Check{
-				Name:    CheckTaskStatus,
+				Name:    CheckTaskLocalStatus,
 				Passed:  true,
 				Message: msg,
 			})
 		}
 	}
 
-	allPassed := len(report.Checks) == 6
+	// 7. task_remote_status
+	if !taskSet[misex.TaskRemoteStatus] {
+		addCheck(Check{
+			Name:    CheckTaskRemoteStatus,
+			Passed:  false,
+			Message: "Cannot verify remote-status task because `remote-status` is not defined.",
+			Hint:    `Add [tasks.remote-status] to root mise.toml (for example, takeoff site-status --json) printing {"shared_preview": ..., "live_website": ...} to stdout.`,
+		})
+	} else {
+		remoteRes, remoteErr := d.mise.RunRemoteStatus(ctx, repoRoot, timeout)
+		if remoteErr != nil {
+			addCheck(Check{
+				Name:    CheckTaskRemoteStatus,
+				Passed:  false,
+				Message: errorSummary(remoteErr, "Remote status task failed."),
+				Hint:    `Ensure [tasks.remote-status] exits 0, sends logs to stderr, and prints valid JSON {"shared_preview": ..., "live_website": ...} to stdout.`,
+			})
+		} else {
+			addCheck(Check{
+				Name:    CheckTaskRemoteStatus,
+				Passed:  true,
+				Message: summarizeRemoteStatus(remoteRes),
+			})
+		}
+	}
+
+	allPassed := len(report.Checks) > 0
 	for _, c := range report.Checks {
 		if !c.Passed {
 			allPassed = false
@@ -328,6 +364,20 @@ func (d *Doctor) Run(ctx context.Context, repoDir string, timeout time.Duration)
 	}
 	report.OK = allPassed
 	return report
+}
+
+func summarizeRemoteStatus(res misex.RemoteStatusResult) string {
+	var parts []string
+	if res.SharedPreview != nil && res.SharedPreview.Deployed {
+		parts = append(parts, "shared_preview")
+	}
+	if res.LiveWebsite != nil && res.LiveWebsite.Deployed {
+		parts = append(parts, "live_website")
+	}
+	if len(parts) == 0 {
+		return "Remote status task returned valid JSON."
+	}
+	return fmt.Sprintf("Remote status task returned valid JSON (%s deployed).", strings.Join(parts, ", "))
 }
 
 func errorSummary(err error, fallback string) string {
@@ -355,21 +405,4 @@ func errorSummary(err error, fallback string) string {
 		return s
 	}
 	return fallback
-}
-
-func formatTaskHeaders(tasks []string) string {
-	headers := make([]string, len(tasks))
-	for i, name := range tasks {
-		headers[i] = fmt.Sprintf("[tasks.%s]", name)
-	}
-	switch len(headers) {
-	case 0:
-		return ""
-	case 1:
-		return headers[0]
-	case 2:
-		return headers[0] + " and " + headers[1]
-	default:
-		return strings.Join(headers[:len(headers)-1], ", ") + ", and " + headers[len(headers)-1]
-	}
 }

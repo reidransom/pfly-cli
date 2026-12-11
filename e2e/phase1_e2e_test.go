@@ -946,8 +946,8 @@ fi
 printf '{"url":"%%s"}\n' "$URL"
 '''
 
-[tasks.status]
-description = "Inspect website status"
+[tasks.local-status]
+description = "Inspect Local Preview status"
 run = '''
 #!/usr/bin/env bash
 set -euo pipefail
@@ -955,10 +955,19 @@ PID_FILE=%q
 URL=%q
 echo "checking Local Preview status" >&2
 if [ -f "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
-  printf '{"local_preview":{"running":true,"url":"%%s"},"shared_preview":null,"live_website":null}\n' "$URL"
+  printf '{"running":true,"url":"%%s"}\n' "$URL"
 else
-  printf '{"local_preview":{"running":false},"shared_preview":null,"live_website":null}\n'
+  printf '{"running":false}\n'
 fi
+'''
+
+[tasks.remote-status]
+description = "Inspect remote website status"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+echo "checking remote status" >&2
+printf '{"shared_preview":null,"live_website":null}\n'
 '''
 
 [tasks.deploy]
@@ -999,7 +1008,7 @@ printf '{"url":"https://expfly-preview.r2ware.app","branch":"preview","environme
 	if docErr != "" {
 		t.Errorf("pfly doctor unexpected stderr:\n%s", docErr)
 	}
-	expectedChecks := []string{"git_repo", "mise_toml", "mise_install", "required_tasks", "task_preview", "task_status"}
+	expectedChecks := []string{"git_repo", "mise_toml", "mise_install", "required_tasks", "task_preview", "task_local_status", "task_remote_status"}
 	for _, checkName := range expectedChecks {
 		if !strings.Contains(docOut, "✓ "+checkName+":") {
 			t.Errorf("pfly doctor stdout missing passing check %q:\n%s", checkName, docOut)
@@ -1032,7 +1041,7 @@ printf '{"url":"https://expfly-preview.r2ware.app","branch":"preview","environme
 	if err := json.Unmarshal([]byte(docJSONOut), &docResp); err != nil {
 		t.Fatalf("pfly doctor --json invalid JSON: %v\nraw:\n%s", err, docJSONOut)
 	}
-	if !docResp.OK || docResp.Command != "doctor" || docResp.LocalPreviewURL != previewURL || len(docResp.Checks) != 6 {
+	if !docResp.OK || docResp.Command != "doctor" || docResp.LocalPreviewURL != previewURL || len(docResp.Checks) != 7 {
 		t.Fatalf("unexpected doctor --json payload: %+v", docResp)
 	}
 	for i, wantName := range expectedChecks {

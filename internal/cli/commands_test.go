@@ -157,11 +157,18 @@ echo "starting preview server on stderr" >&2
 printf '{"url":%q}\n'
 '''
 
-[tasks.status]
-description = "Inspect website status"
+[tasks.local-status]
+description = "Inspect Local Preview status"
 run = '''
-echo "checking status on stderr" >&2
-printf '{"local_preview":{"running":true,"url":%q},"shared_preview":null,"live_website":null}\n'
+echo "checking local status on stderr" >&2
+printf '{"running":true,"url":%q}\n'
+'''
+
+[tasks.remote-status]
+description = "Inspect remote website status"
+run = '''
+echo "checking remote status on stderr" >&2
+printf '{"shared_preview":null,"live_website":null}\n'
 '''
 
 [tasks.deploy]
@@ -441,7 +448,7 @@ func TestEndToEnd_DoctorCompliantAndFailureModes(t *testing.T) {
 	closedURL := "http://" + ln.Addr().String()
 	_ = ln.Close()
 
-	t.Run("compliant repo passes all 6 checks without modifying branch or calling deploy", func(t *testing.T) {
+	t.Run("compliant repo passes all 7 checks without modifying branch or calling deploy", func(t *testing.T) {
 		homeDir := t.TempDir()
 		env := isolatedToolEnv(t, homeDir)
 		deployMarker := filepath.Join(t.TempDir(), "deploy-invoked")
@@ -462,7 +469,8 @@ func TestEndToEnd_DoctorCompliantAndFailureModes(t *testing.T) {
 			doctor.CheckMiseInstall,
 			doctor.CheckRequiredTasks,
 			doctor.CheckTaskPreview,
-			doctor.CheckTaskStatus,
+			doctor.CheckTaskLocalStatus,
+			doctor.CheckTaskRemoteStatus,
 		} {
 			if !strings.Contains(stdout.String(), "✓ "+checkName+":") {
 				t.Errorf("human doctor output missing passing check %q:\n%s", checkName, stdout.String())
@@ -491,7 +499,7 @@ func TestEndToEnd_DoctorCompliantAndFailureModes(t *testing.T) {
 		if err := json.Unmarshal(stdoutJSON.Bytes(), &docResp); err != nil {
 			t.Fatalf("doctor --json invalid JSON: %v\nraw: %q", err, stdoutJSON.String())
 		}
-		if !docResp.OK || docResp.Command != "doctor" || docResp.LocalPreviewURL != srv.URL || len(docResp.Checks) != 6 {
+		if !docResp.OK || docResp.Command != "doctor" || docResp.LocalPreviewURL != srv.URL || len(docResp.Checks) != 7 {
 			t.Fatalf("unexpected doctor --json response: %+v", docResp)
 		}
 		for _, c := range docResp.Checks {
@@ -516,23 +524,29 @@ func TestEndToEnd_DoctorCompliantAndFailureModes(t *testing.T) {
 		wantHintSubstr string
 	}{
 		{
-			name: "missing status task",
+			name: "missing remote-status task",
 			miseTOML: fmt.Sprintf(`[tasks.preview]
 run = '''printf '{"url":%q}\n''''
 
+[tasks.local-status]
+run = '''printf '{"running":true,"url":%q}\n''''
+
 [tasks.deploy]
 run = "echo deploy"
-`, srv.URL),
+`, srv.URL, srv.URL),
 			wantFailedName: doctor.CheckRequiredTasks,
-			wantHintSubstr: "[tasks.status]",
+			wantHintSubstr: "[tasks.remote-status]",
 		},
 		{
 			name: "missing deploy task",
 			miseTOML: fmt.Sprintf(`[tasks.preview]
 run = '''printf '{"url":%q}\n''''
 
-[tasks.status]
-run = '''printf '{"local_preview":{"running":true,"url":%q}}\n''''
+[tasks.local-status]
+run = '''printf '{"running":true,"url":%q}\n''''
+
+[tasks.remote-status]
+run = '''printf '{"shared_preview":null,"live_website":null}\n''''
 `, srv.URL, srv.URL),
 			wantFailedName: doctor.CheckRequiredTasks,
 			wantHintSubstr: "[tasks.deploy]",
@@ -545,8 +559,11 @@ echo "Building website..."
 printf '{"url":%q}\n'
 '''
 
-[tasks.status]
-run = '''printf '{"local_preview":{"running":true,"url":%q}}\n''''
+[tasks.local-status]
+run = '''printf '{"running":true,"url":%q}\n''''
+
+[tasks.remote-status]
+run = '''printf '{"shared_preview":null,"live_website":null}\n''''
 
 [tasks.deploy]
 run = "echo deploy"
@@ -559,8 +576,11 @@ run = "echo deploy"
 			miseTOML: fmt.Sprintf(`[tasks.preview]
 run = '''printf '{"url":%q}\n''''
 
-[tasks.status]
-run = '''printf '{"local_preview":{"running":true,"url":%q}}\n''''
+[tasks.local-status]
+run = '''printf '{"running":true,"url":%q}\n''''
+
+[tasks.remote-status]
+run = '''printf '{"shared_preview":null,"live_website":null}\n''''
 
 [tasks.deploy]
 run = "echo deploy"
@@ -569,32 +589,55 @@ run = "echo deploy"
 			wantHintSubstr: "listening",
 		},
 		{
-			name: "status returns invalid JSON",
+			name: "local-status returns invalid JSON",
 			miseTOML: fmt.Sprintf(`[tasks.preview]
 run = '''printf '{"url":%q}\n''''
 
-[tasks.status]
+[tasks.local-status]
+run = "echo not-json"
+
+[tasks.remote-status]
+run = '''printf '{"shared_preview":null,"live_website":null}\n''''
+
+[tasks.deploy]
+run = "echo deploy"
+`, srv.URL),
+			wantFailedName: doctor.CheckTaskLocalStatus,
+			wantHintSubstr: "[tasks.local-status]",
+		},
+		{
+			name: "local-status reports running == false",
+			miseTOML: fmt.Sprintf(`[tasks.preview]
+run = '''printf '{"url":%q}\n''''
+
+[tasks.local-status]
+run = '''printf '{"running":false}\n''''
+
+[tasks.remote-status]
+run = '''printf '{"shared_preview":null,"live_website":null}\n''''
+
+[tasks.deploy]
+run = "echo deploy"
+`, srv.URL),
+			wantFailedName: doctor.CheckTaskLocalStatus,
+			wantHintSubstr: "running = true",
+		},
+		{
+			name: "remote-status returns invalid JSON",
+			miseTOML: fmt.Sprintf(`[tasks.preview]
+run = '''printf '{"url":%q}\n''''
+
+[tasks.local-status]
+run = '''printf '{"running":true,"url":%q}\n''''
+
+[tasks.remote-status]
 run = "echo not-json"
 
 [tasks.deploy]
 run = "echo deploy"
-`, srv.URL),
-			wantFailedName: doctor.CheckTaskStatus,
-			wantHintSubstr: "valid status JSON",
-		},
-		{
-			name: "status reports local_preview.running == false",
-			miseTOML: fmt.Sprintf(`[tasks.preview]
-run = '''printf '{"url":%q}\n''''
-
-[tasks.status]
-run = '''printf '{"local_preview":{"running":false}}\n''''
-
-[tasks.deploy]
-run = "echo deploy"
-`, srv.URL),
-			wantFailedName: doctor.CheckTaskStatus,
-			wantHintSubstr: "local_preview.running = true",
+`, srv.URL, srv.URL),
+			wantFailedName: doctor.CheckTaskRemoteStatus,
+			wantHintSubstr: "[tasks.remote-status]",
 		},
 	}
 

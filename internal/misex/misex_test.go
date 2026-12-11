@@ -536,111 +536,53 @@ func TestRunPreview_Timeout(t *testing.T) {
 	}
 }
 
-func TestRunStatus_ValidPayloads(t *testing.T) {
+func TestRunLocalStatus_ValidPayloads(t *testing.T) {
 	repoRoot := t.TempDir()
 
-	t.Run("full status payload", func(t *testing.T) {
-		payload := `{
-			"local_preview": {
-				"running": true,
-				"url": "http://127.0.0.1:4000"
-			},
-			"shared_preview": {
-				"branch": "preview",
-				"url": "https://expfly-preview.r2ware.app",
-				"deployed": true,
-				"state": "ready",
-				"deployed_at": "2026-12-10T15:30:00Z"
-			},
-			"live_website": {
-				"branch": "main",
-				"url": "https://expfly.com",
-				"deployed": true,
-				"state": "ready",
-				"deployed_at": "2026-12-09T18:10:00Z"
-			}
-		}`
-
+	t.Run("running local preview", func(t *testing.T) {
 		runner := &fakeRunner{
 			fn: func(_ context.Context, _ execx.Spec) (execx.Result, error) {
 				return execx.Result{
-					Stdout: payload + "\n",
-					Stderr: "checking dash API...\n",
+					Stdout: `{"running": true, "url": "http://127.0.0.1:4000"}` + "\n",
+					Stderr: "checking jigyll status...\n",
 				}, nil
 			},
 		}
 
 		client := New(Options{Runner: runner})
-		got, err := client.RunStatus(context.Background(), repoRoot, 10*time.Second)
+		got, err := client.RunLocalStatus(context.Background(), repoRoot, 10*time.Second)
 		if err != nil {
-			t.Fatalf("RunStatus returned error: %v", err)
+			t.Fatalf("RunLocalStatus returned error: %v", err)
 		}
 
-		wantArgs := []string{"run", "--quiet", "--output", "interleave", "status"}
+		wantArgs := []string{"run", "--quiet", "--output", "interleave", "local-status"}
 		if len(runner.calls) != 1 || !reflect.DeepEqual(runner.calls[0].Args, wantArgs) || runner.calls[0].Dir != repoRoot {
 			t.Fatalf("unexpected invocation: %+v", runner.calls)
 		}
-
-		if got.LocalPreview == nil || !got.LocalPreview.Running || got.LocalPreview.URL != "http://127.0.0.1:4000" {
-			t.Fatalf("unexpected LocalPreview: %+v", got.LocalPreview)
-		}
-		if got.SharedPreview == nil || got.SharedPreview.Branch != "preview" || got.SharedPreview.URL != "https://expfly-preview.r2ware.app" || !got.SharedPreview.Deployed || got.SharedPreview.State != "ready" || got.SharedPreview.DeployedAt != "2026-12-10T15:30:00Z" {
-			t.Fatalf("unexpected SharedPreview: %+v", got.SharedPreview)
-		}
-		if got.LiveWebsite == nil || got.LiveWebsite.Branch != "main" || got.LiveWebsite.URL != "https://expfly.com" || !got.LiveWebsite.Deployed || got.LiveWebsite.State != "ready" || got.LiveWebsite.DeployedAt != "2026-12-09T18:10:00Z" {
-			t.Fatalf("unexpected LiveWebsite: %+v", got.LiveWebsite)
+		if !got.Running || got.URL != "http://127.0.0.1:4000" {
+			t.Fatalf("unexpected LocalPreviewStatus: %+v", got)
 		}
 	})
 
-	t.Run("nullable remote environments and stopped local preview", func(t *testing.T) {
-		payload := `{
-			"local_preview": {"running": false},
-			"shared_preview": null,
-			"live_website": null
-		}`
+	t.Run("stopped local preview", func(t *testing.T) {
 		runner := &fakeRunner{
 			fn: func(_ context.Context, _ execx.Spec) (execx.Result, error) {
-				return execx.Result{Stdout: payload}, nil
+				return execx.Result{Stdout: `{"running": false}`}, nil
 			},
 		}
-		client := New(Options{Runner: runner})
-		got, err := client.RunStatus(context.Background(), repoRoot, 10*time.Second)
-		if err != nil {
-			t.Fatalf("RunStatus returned error: %v", err)
-		}
-		if got.LocalPreview == nil || got.LocalPreview.Running || got.LocalPreview.URL != "" {
-			t.Fatalf("unexpected LocalPreview: %+v", got.LocalPreview)
-		}
-		if got.SharedPreview != nil || got.LiveWebsite != nil {
-			t.Fatalf("expected nil remote environments, got shared=%+v live=%+v", got.SharedPreview, got.LiveWebsite)
-		}
-	})
 
-	t.Run("omitted remote environments and null deployed_at", func(t *testing.T) {
-		payload := `{
-			"local_preview": {"running": true, "url": "http://127.0.0.1:4000"},
-			"shared_preview": {"branch": "preview", "deployed": false, "state": "not_deployed", "deployed_at": null, "url": null}
-		}`
-		runner := &fakeRunner{
-			fn: func(_ context.Context, _ execx.Spec) (execx.Result, error) {
-				return execx.Result{Stdout: payload}, nil
-			},
-		}
 		client := New(Options{Runner: runner})
-		got, err := client.RunStatus(context.Background(), repoRoot, 10*time.Second)
+		got, err := client.RunLocalStatus(context.Background(), repoRoot, 10*time.Second)
 		if err != nil {
-			t.Fatalf("RunStatus returned error: %v", err)
+			t.Fatalf("RunLocalStatus returned error: %v", err)
 		}
-		if got.SharedPreview == nil || got.SharedPreview.Deployed || got.SharedPreview.DeployedAt != "" || got.SharedPreview.URL != "" {
-			t.Fatalf("unexpected SharedPreview: %+v", got.SharedPreview)
-		}
-		if got.LiveWebsite != nil {
-			t.Fatalf("expected nil LiveWebsite, got %+v", got.LiveWebsite)
+		if got.Running || got.URL != "" {
+			t.Fatalf("unexpected LocalPreviewStatus: %+v", got)
 		}
 	})
 }
 
-func TestRunStatus_Failures(t *testing.T) {
+func TestRunLocalStatus_Failures(t *testing.T) {
 	repoRoot := t.TempDir()
 
 	cases := []struct {
@@ -679,39 +621,18 @@ func TestRunStatus_Failures(t *testing.T) {
 			wantInDetails: "script warning",
 		},
 		{
-			name: "missing local_preview",
+			name: "missing running boolean",
 			res: execx.Result{
-				Stdout: `{"shared_preview": null, "live_website": null}`,
+				Stdout: `{"url": "http://127.0.0.1:4000"}`,
 			},
-			wantInDetails: "local_preview",
+			wantInDetails: "running boolean",
 		},
 		{
-			name: "null local_preview",
+			name: "invalid url",
 			res: execx.Result{
-				Stdout: `{"local_preview": null}`,
+				Stdout: `{"running": true, "url": "ftp://127.0.0.1:4000"}`,
 			},
-			wantInDetails: "local_preview",
-		},
-		{
-			name: "missing local_preview.running",
-			res: execx.Result{
-				Stdout: `{"local_preview": {"url": "http://127.0.0.1:4000"}}`,
-			},
-			wantInDetails: "local_preview.running",
-		},
-		{
-			name: "invalid local_preview.url",
-			res: execx.Result{
-				Stdout: `{"local_preview": {"running": true, "url": "ftp://127.0.0.1:4000"}}`,
-			},
-			wantInDetails: "local_preview.url",
-		},
-		{
-			name: "invalid shared_preview type",
-			res: execx.Result{
-				Stdout: `{"local_preview": {"running": true}, "shared_preview": "bad"}`,
-			},
-			wantInDetails: "valid JSON object",
+			wantInDetails: "invalid url",
 		},
 	}
 
@@ -723,7 +644,166 @@ func TestRunStatus_Failures(t *testing.T) {
 				},
 			}
 			client := New(Options{Runner: runner})
-			_, err := client.RunStatus(context.Background(), repoRoot, 5*time.Second)
+			_, err := client.RunLocalStatus(context.Background(), repoRoot, 5*time.Second)
+			if !errors.Is(err, ErrStatusFailed) {
+				t.Fatalf("expected ErrStatusFailed, got %v", err)
+			}
+			var miseErr *Error
+			if !errors.As(err, &miseErr) || miseErr.Code != CodeStatusFailed {
+				t.Fatalf("unexpected error type/code: %v", err)
+			}
+			if tc.wantInDetails != "" && !strings.Contains(miseErr.Details, tc.wantInDetails) {
+				t.Fatalf("expected details to contain %q, got %q", tc.wantInDetails, miseErr.Details)
+			}
+			if tc.forbidInOutput != "" && strings.Contains(miseErr.Details, tc.forbidInOutput) {
+				t.Fatalf("expected secret %q to be redacted, got %q", tc.forbidInOutput, miseErr.Details)
+			}
+		})
+	}
+}
+
+func TestRunRemoteStatus_ValidPayloads(t *testing.T) {
+	repoRoot := t.TempDir()
+
+	t.Run("shared_preview and live_website populated", func(t *testing.T) {
+		payload := `{
+			"shared_preview": {
+				"branch": "preview",
+				"url": "https://expfly-preview.r2ware.app",
+				"deployed": true,
+				"state": "ready",
+				"deployed_at": "2026-12-10T15:30:00Z"
+			},
+			"live_website": {
+				"branch": "main",
+				"url": "https://expfly.com",
+				"deployed": true,
+				"state": "ready",
+				"deployed_at": "2026-12-09T18:10:00Z"
+			}
+		}`
+		runner := &fakeRunner{
+			fn: func(_ context.Context, _ execx.Spec) (execx.Result, error) {
+				return execx.Result{Stdout: payload + "\n", Stderr: "checking dash API...\n"}, nil
+			},
+		}
+
+		client := New(Options{Runner: runner})
+		got, err := client.RunRemoteStatus(context.Background(), repoRoot, 10*time.Second)
+		if err != nil {
+			t.Fatalf("RunRemoteStatus returned error: %v", err)
+		}
+
+		wantArgs := []string{"run", "--quiet", "--output", "interleave", "remote-status"}
+		if len(runner.calls) != 1 || !reflect.DeepEqual(runner.calls[0].Args, wantArgs) || runner.calls[0].Dir != repoRoot {
+			t.Fatalf("unexpected invocation: %+v", runner.calls)
+		}
+		if got.SharedPreview == nil || got.SharedPreview.Branch != "preview" || got.SharedPreview.URL != "https://expfly-preview.r2ware.app" || !got.SharedPreview.Deployed || got.SharedPreview.State != "ready" || got.SharedPreview.DeployedAt != "2026-12-10T15:30:00Z" {
+			t.Fatalf("unexpected SharedPreview: %+v", got.SharedPreview)
+		}
+		if got.LiveWebsite == nil || got.LiveWebsite.Branch != "main" || got.LiveWebsite.URL != "https://expfly.com" || !got.LiveWebsite.Deployed || got.LiveWebsite.State != "ready" || got.LiveWebsite.DeployedAt != "2026-12-09T18:10:00Z" {
+			t.Fatalf("unexpected LiveWebsite: %+v", got.LiveWebsite)
+		}
+	})
+
+	t.Run("nullable remote environments", func(t *testing.T) {
+		payload := `{"shared_preview": null, "live_website": null}`
+		runner := &fakeRunner{
+			fn: func(_ context.Context, _ execx.Spec) (execx.Result, error) {
+				return execx.Result{Stdout: payload}, nil
+			},
+		}
+		client := New(Options{Runner: runner})
+		got, err := client.RunRemoteStatus(context.Background(), repoRoot, 10*time.Second)
+		if err != nil {
+			t.Fatalf("RunRemoteStatus returned error: %v", err)
+		}
+		if got.SharedPreview != nil || got.LiveWebsite != nil {
+			t.Fatalf("expected nil remote environments, got shared=%+v live=%+v", got.SharedPreview, got.LiveWebsite)
+		}
+	})
+
+	t.Run("not deployed with null url and deployed_at", func(t *testing.T) {
+		payload := `{"shared_preview": {"branch": "preview", "deployed": false, "state": "not_deployed", "deployed_at": null, "url": null}}`
+		runner := &fakeRunner{
+			fn: func(_ context.Context, _ execx.Spec) (execx.Result, error) {
+				return execx.Result{Stdout: payload}, nil
+			},
+		}
+		client := New(Options{Runner: runner})
+		got, err := client.RunRemoteStatus(context.Background(), repoRoot, 10*time.Second)
+		if err != nil {
+			t.Fatalf("RunRemoteStatus returned error: %v", err)
+		}
+		if got.SharedPreview == nil || got.SharedPreview.Deployed || got.SharedPreview.DeployedAt != "" || got.SharedPreview.URL != "" {
+			t.Fatalf("unexpected SharedPreview: %+v", got.SharedPreview)
+		}
+		if got.LiveWebsite != nil {
+			t.Fatalf("expected nil LiveWebsite, got %+v", got.LiveWebsite)
+		}
+	})
+}
+
+func TestRunRemoteStatus_Failures(t *testing.T) {
+	repoRoot := t.TempDir()
+
+	cases := []struct {
+		name           string
+		res            execx.Result
+		runErr         error
+		wantInDetails  string
+		forbidInOutput string
+	}{
+		{
+			name: "non-zero exit with redacted stderr",
+			res: execx.Result{
+				ExitCode: 1,
+				Stderr:   "takeoff crashed gitat_secret987",
+			},
+			runErr:         errors.New("exit status 1"),
+			wantInDetails:  "takeoff crashed",
+			forbidInOutput: "gitat_secret987",
+		},
+		{
+			name: "malformed json",
+			res: execx.Result{
+				Stdout: "not json at all",
+				Stderr: "script warning",
+			},
+			wantInDetails: "script warning",
+		},
+		{
+			name: "missing shared_preview and live_website keys",
+			res: execx.Result{
+				Stdout: `{"running": true}`,
+			},
+			wantInDetails: "shared_preview or live_website",
+		},
+		{
+			name: "invalid shared_preview type",
+			res: execx.Result{
+				Stdout: `{"shared_preview": "bad"}`,
+			},
+			wantInDetails: "malformed status JSON",
+		},
+		{
+			name: "invalid live_website url",
+			res: execx.Result{
+				Stdout: `{"live_website": {"branch": "main", "url": "ftp://example.com", "deployed": true}}`,
+			},
+			wantInDetails: "live_website.url",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &fakeRunner{
+				fn: func(_ context.Context, _ execx.Spec) (execx.Result, error) {
+					return tc.res, tc.runErr
+				},
+			}
+			client := New(Options{Runner: runner})
+			_, err := client.RunRemoteStatus(context.Background(), repoRoot, 5*time.Second)
 			if !errors.Is(err, ErrStatusFailed) {
 				t.Fatalf("expected ErrStatusFailed, got %v", err)
 			}
@@ -763,7 +843,7 @@ case "$1" in
     exit 0
     ;;
   tasks)
-    echo '[{"name":"preview"},{"name":"status"},{"name":"deploy"}]'
+    echo '[{"name":"preview"},{"name":"local-status"},{"name":"remote-status"},{"name":"deploy"}]'
     exit 0
     ;;
   run)
@@ -782,9 +862,14 @@ case "$1" in
         echo '{"url":"http://127.0.0.1:4123"}'
         exit 0
         ;;
-      status)
-        echo "querying status..." >&2
-        echo '{"local_preview":{"running":true,"url":"http://127.0.0.1:4123"},"shared_preview":null,"live_website":null}'
+      local-status)
+        echo "querying local status..." >&2
+        echo '{"running":true,"url":"http://127.0.0.1:4123"}'
+        exit 0
+        ;;
+      remote-status)
+        echo "querying remote status..." >&2
+        echo '{"shared_preview":null,"live_website":{"branch":"main","url":"https://example.com","deployed":true,"state":"ready"}}'
         exit 0
         ;;
     esac
@@ -813,7 +898,7 @@ exit 1
 	if err != nil {
 		t.Fatalf("ListTasks failed: %v", err)
 	}
-	if !reflect.DeepEqual(tasks, []string{"preview", "status", "deploy"}) {
+	if !reflect.DeepEqual(tasks, []string{"preview", "local-status", "remote-status", "deploy"}) {
 		t.Fatalf("unexpected tasks: %v", tasks)
 	}
 
@@ -825,12 +910,20 @@ exit 1
 		t.Fatalf("unexpected preview URL: %q", preview.URL)
 	}
 
-	status, err := client.RunStatus(context.Background(), repoRoot, 5*time.Second)
+	localStatus, err := client.RunLocalStatus(context.Background(), repoRoot, 5*time.Second)
 	if err != nil {
-		t.Fatalf("RunStatus failed: %v", err)
+		t.Fatalf("RunLocalStatus failed: %v", err)
 	}
-	if status.LocalPreview == nil || !status.LocalPreview.Running || status.LocalPreview.URL != "http://127.0.0.1:4123" {
-		t.Fatalf("unexpected status: %+v", status)
+	if !localStatus.Running || localStatus.URL != "http://127.0.0.1:4123" {
+		t.Fatalf("unexpected local status: %+v", localStatus)
+	}
+
+	remoteStatus, err := client.RunRemoteStatus(context.Background(), repoRoot, 5*time.Second)
+	if err != nil {
+		t.Fatalf("RunRemoteStatus failed: %v", err)
+	}
+	if remoteStatus.SharedPreview != nil || remoteStatus.LiveWebsite == nil || remoteStatus.LiveWebsite.URL != "https://example.com" {
+		t.Fatalf("unexpected remote status: %+v", remoteStatus)
 	}
 
 	// Failure mode with secret redaction.
@@ -888,10 +981,16 @@ echo "starting preview on stderr" >&2
 printf '{"url":"http://127.0.0.1:4567"}\n'
 '''
 
-[tasks.status]
+[tasks.local-status]
 run = '''
-echo "inspecting status on stderr" >&2
-printf '{"local_preview":{"running":true,"url":"http://127.0.0.1:4567"},"shared_preview":null,"live_website":null}\n'
+echo "inspecting local status on stderr" >&2
+printf '{"running":true,"url":"http://127.0.0.1:4567"}\n'
+'''
+
+[tasks.remote-status]
+run = '''
+echo "inspecting remote status on stderr" >&2
+printf '{"shared_preview":null,"live_website":null}\n'
 '''
 
 [tasks.deploy]
@@ -934,7 +1033,7 @@ run = "echo deploy"
 	for _, name := range tasks {
 		taskSet[name] = true
 	}
-	for _, required := range []string{"preview", "status", "deploy"} {
+	for _, required := range []string{"preview", "local-status", "remote-status", "deploy"} {
 		if !taskSet[required] {
 			t.Fatalf("expected task %q in %v", required, tasks)
 		}
@@ -948,14 +1047,19 @@ run = "echo deploy"
 		t.Fatalf("unexpected preview URL: %q", preview.URL)
 	}
 
-	status, err := client.RunStatus(ctx, repoRoot, 15*time.Second)
+	localStatus, err := client.RunLocalStatus(ctx, repoRoot, 15*time.Second)
 	if err != nil {
-		t.Fatalf("RunStatus against real mise failed: %v", err)
+		t.Fatalf("RunLocalStatus against real mise failed: %v", err)
 	}
-	if status.LocalPreview == nil || !status.LocalPreview.Running || status.LocalPreview.URL != "http://127.0.0.1:4567" {
-		t.Fatalf("unexpected status result: %+v", status)
+	if !localStatus.Running || localStatus.URL != "http://127.0.0.1:4567" {
+		t.Fatalf("unexpected local status result: %+v", localStatus)
 	}
-	if status.SharedPreview != nil || status.LiveWebsite != nil {
-		t.Fatalf("expected nil remote environments, got shared=%+v live=%+v", status.SharedPreview, status.LiveWebsite)
+
+	remoteStatus, err := client.RunRemoteStatus(ctx, repoRoot, 15*time.Second)
+	if err != nil {
+		t.Fatalf("RunRemoteStatus against real mise failed: %v", err)
+	}
+	if remoteStatus.SharedPreview != nil || remoteStatus.LiveWebsite != nil {
+		t.Fatalf("expected nil remote environments, got %+v", remoteStatus)
 	}
 }

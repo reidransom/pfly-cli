@@ -34,19 +34,27 @@ type Client struct {
 	env      []string
 }
 
+// Canonical mise task names for the pFly workflow contract.
+const (
+	TaskPreview      = "preview"
+	TaskLocalStatus  = "local-status"
+	TaskRemoteStatus = "remote-status"
+	TaskDeploy       = "deploy"
+)
+
 // PreviewResult is the JSON contract emitted on stdout by `mise run preview`.
 type PreviewResult struct {
 	URL string `json:"url"`
 }
 
-// LocalPreviewStatus describes Local Preview state reported by `mise run status`.
+// LocalPreviewStatus describes Local Preview state reported by `mise run local-status`.
 type LocalPreviewStatus struct {
 	Running bool   `json:"running"`
 	URL     string `json:"url,omitempty"`
 }
 
-// RemoteEnvironmentStatus describes a remote deployment environment (Shared Preview or Live Website)
-// reported by `mise run status`.
+// RemoteEnvironmentStatus describes Shared Preview or Live Website state
+// reported by `mise run remote-status`.
 type RemoteEnvironmentStatus struct {
 	Branch     string `json:"branch,omitempty"`
 	URL        string `json:"url,omitempty"`
@@ -55,9 +63,8 @@ type RemoteEnvironmentStatus struct {
 	DeployedAt string `json:"deployed_at,omitempty"`
 }
 
-// StatusResult is the JSON contract emitted on stdout by `mise run status`.
-type StatusResult struct {
-	LocalPreview  *LocalPreviewStatus      `json:"local_preview"`
+// RemoteStatusResult is the JSON contract emitted on stdout by `mise run remote-status`.
+type RemoteStatusResult struct {
 	SharedPreview *RemoteEnvironmentStatus `json:"shared_preview,omitempty"`
 	LiveWebsite   *RemoteEnvironmentStatus `json:"live_website,omitempty"`
 }
@@ -250,89 +257,125 @@ func (c *Client) RunPreview(ctx context.Context, repoRoot string, timeout time.D
 	return result, nil
 }
 
-// RunStatus runs `mise run --quiet --output interleave status` in repoRoot with timeout,
-// strictly parses stdout as a StatusResult JSON object, and validates required fields.
-func (c *Client) RunStatus(ctx context.Context, repoRoot string, timeout time.Duration) (StatusResult, error) {
+// RunLocalStatus runs `mise run --quiet --output interleave local-status` in repoRoot with timeout,
+// strictly parses stdout as LocalPreviewStatus JSON (matching `jigyll status --json`), and validates fields.
+func (c *Client) RunLocalStatus(ctx context.Context, repoRoot string, timeout time.Duration) (LocalPreviewStatus, error) {
 	cleanRoot := filepath.Clean(strings.TrimSpace(repoRoot))
 	runCtx, cancel := withOptionalTimeout(ctx, timeout)
 	defer cancel()
 
-	c.verbosef("running mise status task in %s", cleanRoot)
-	res, err := c.execMise(runCtx, cleanRoot, "run", "--quiet", "--output", "interleave", "status")
+	c.verbosef("running mise %s task in %s", TaskLocalStatus, cleanRoot)
+	res, err := c.execMise(runCtx, cleanRoot, "run", "--quiet", "--output", "interleave", TaskLocalStatus)
 	if err != nil {
 		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
-			reason := fmt.Sprintf("status task timed out after %s", timeout)
-			return StatusResult{}, wrapError(CodeStatusFailed, ErrStatusFailed, runCtx.Err(),
-				"Could not inspect website status.",
+			reason := fmt.Sprintf("%s task timed out after %s", TaskLocalStatus, timeout)
+			return LocalPreviewStatus{}, wrapError(CodeStatusFailed, ErrStatusFailed, runCtx.Err(),
+				"Could not inspect Local Preview status.",
 				formatTaskFailureDetail(reason, res))
 		}
-		return StatusResult{}, wrapError(CodeStatusFailed, ErrStatusFailed, err,
-			"Could not inspect website status.",
+		return LocalPreviewStatus{}, wrapError(CodeStatusFailed, ErrStatusFailed, err,
+			"Could not inspect Local Preview status.",
 			commandDetail(res))
 	}
 
 	if stderr := strings.TrimSpace(res.Stderr); stderr != "" {
-		c.verbosef("mise status stderr: %s", stderr)
+		c.verbosef("mise %s stderr: %s", TaskLocalStatus, stderr)
 	}
 
-	type rawLocalPreview struct {
+	type rawLocalStatus struct {
 		Running *bool  `json:"running"`
 		URL     string `json:"url"`
 	}
-	type rawStatus struct {
-		LocalPreview  *rawLocalPreview         `json:"local_preview"`
-		SharedPreview *RemoteEnvironmentStatus `json:"shared_preview"`
-		LiveWebsite   *RemoteEnvironmentStatus `json:"live_website"`
-	}
 
-	var raw rawStatus
+	var raw rawLocalStatus
 	if err := decodeStrictJSONObject(res.Stdout, &raw); err != nil {
-		return StatusResult{}, wrapError(CodeStatusFailed, ErrStatusFailed, err,
-			"Could not inspect website status.",
-			formatTaskFailureDetail("status task did not return a valid JSON object on stdout: "+err.Error(), res))
+		return LocalPreviewStatus{}, wrapError(CodeStatusFailed, ErrStatusFailed, err,
+			"Could not inspect Local Preview status.",
+			formatTaskFailureDetail("local-status task did not return a valid JSON object on stdout: "+err.Error(), res))
 	}
 
-	if raw.LocalPreview == nil {
-		return StatusResult{}, newError(CodeStatusFailed, ErrStatusFailed,
-			"Could not inspect website status.",
-			formatTaskFailureDetail("status output is missing required local_preview object", res))
+	if raw.Running == nil {
+		return LocalPreviewStatus{}, newError(CodeStatusFailed, ErrStatusFailed,
+			"Could not inspect Local Preview status.",
+			formatTaskFailureDetail("local-status output is missing required running boolean", res))
 	}
-	if raw.LocalPreview.Running == nil {
-		return StatusResult{}, newError(CodeStatusFailed, ErrStatusFailed,
-			"Could not inspect website status.",
-			formatTaskFailureDetail("status output is missing required local_preview.running boolean", res))
-	}
-	if raw.LocalPreview.URL != "" {
-		if _, err := ValidateHTTPURL(raw.LocalPreview.URL); err != nil {
-			return StatusResult{}, wrapError(CodeStatusFailed, ErrStatusFailed, err,
-				"Could not inspect website status.",
-				formatTaskFailureDetail("status output has invalid local_preview.url: "+err.Error(), res))
+	if raw.URL != "" {
+		if _, err := ValidateHTTPURL(raw.URL); err != nil {
+			return LocalPreviewStatus{}, wrapError(CodeStatusFailed, ErrStatusFailed, err,
+				"Could not inspect Local Preview status.",
+				formatTaskFailureDetail("local-status output has invalid url: "+err.Error(), res))
 		}
 	}
 
-	if raw.SharedPreview != nil && raw.SharedPreview.URL != "" {
-		if _, err := ValidateHTTPURL(raw.SharedPreview.URL); err != nil {
-			return StatusResult{}, wrapError(CodeStatusFailed, ErrStatusFailed, err,
-				"Could not inspect website status.",
-				formatTaskFailureDetail("status output has invalid shared_preview.url: "+err.Error(), res))
-		}
-	}
-	if raw.LiveWebsite != nil && raw.LiveWebsite.URL != "" {
-		if _, err := ValidateHTTPURL(raw.LiveWebsite.URL); err != nil {
-			return StatusResult{}, wrapError(CodeStatusFailed, ErrStatusFailed, err,
-				"Could not inspect website status.",
-				formatTaskFailureDetail("status output has invalid live_website.url: "+err.Error(), res))
-		}
-	}
-
-	return StatusResult{
-		LocalPreview: &LocalPreviewStatus{
-			Running: *raw.LocalPreview.Running,
-			URL:     raw.LocalPreview.URL,
-		},
-		SharedPreview: raw.SharedPreview,
-		LiveWebsite:   raw.LiveWebsite,
+	return LocalPreviewStatus{
+		Running: *raw.Running,
+		URL:     raw.URL,
 	}, nil
+}
+
+// RunRemoteStatus runs `mise run --quiet --output interleave remote-status` in repoRoot with timeout,
+// strictly parses stdout as RemoteStatusResult JSON (matching `takeoff site-status --json`), and validates URLs.
+func (c *Client) RunRemoteStatus(ctx context.Context, repoRoot string, timeout time.Duration) (RemoteStatusResult, error) {
+	cleanRoot := filepath.Clean(strings.TrimSpace(repoRoot))
+	runCtx, cancel := withOptionalTimeout(ctx, timeout)
+	defer cancel()
+
+	c.verbosef("running mise %s task in %s", TaskRemoteStatus, cleanRoot)
+	res, err := c.execMise(runCtx, cleanRoot, "run", "--quiet", "--output", "interleave", TaskRemoteStatus)
+	if err != nil {
+		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+			reason := fmt.Sprintf("%s task timed out after %s", TaskRemoteStatus, timeout)
+			return RemoteStatusResult{}, wrapError(CodeStatusFailed, ErrStatusFailed, runCtx.Err(),
+				"Could not inspect remote website status.",
+				formatTaskFailureDetail(reason, res))
+		}
+		return RemoteStatusResult{}, wrapError(CodeStatusFailed, ErrStatusFailed, err,
+			"Could not inspect remote website status.",
+			commandDetail(res))
+	}
+
+	if stderr := strings.TrimSpace(res.Stderr); stderr != "" {
+		c.verbosef("mise %s stderr: %s", TaskRemoteStatus, stderr)
+	}
+
+	var rawMap map[string]json.RawMessage
+	if err := decodeStrictJSONObject(res.Stdout, &rawMap); err != nil {
+		return RemoteStatusResult{}, wrapError(CodeStatusFailed, ErrStatusFailed, err,
+			"Could not inspect remote website status.",
+			formatTaskFailureDetail("remote-status task did not return a valid JSON object on stdout: "+err.Error(), res))
+	}
+
+	_, hasShared := rawMap["shared_preview"]
+	_, hasLive := rawMap["live_website"]
+	if !hasShared && !hasLive {
+		return RemoteStatusResult{}, newError(CodeStatusFailed, ErrStatusFailed,
+			"Could not inspect remote website status.",
+			formatTaskFailureDetail("remote-status output must include shared_preview or live_website", res))
+	}
+
+	var result RemoteStatusResult
+	if err := decodeStrictJSONObject(res.Stdout, &result); err != nil {
+		return RemoteStatusResult{}, wrapError(CodeStatusFailed, ErrStatusFailed, err,
+			"Could not inspect remote website status.",
+			formatTaskFailureDetail("remote-status task returned malformed status JSON: "+err.Error(), res))
+	}
+
+	if result.SharedPreview != nil && result.SharedPreview.URL != "" {
+		if _, err := ValidateHTTPURL(result.SharedPreview.URL); err != nil {
+			return RemoteStatusResult{}, wrapError(CodeStatusFailed, ErrStatusFailed, err,
+				"Could not inspect remote website status.",
+				formatTaskFailureDetail("remote-status output has invalid shared_preview.url: "+err.Error(), res))
+		}
+	}
+	if result.LiveWebsite != nil && result.LiveWebsite.URL != "" {
+		if _, err := ValidateHTTPURL(result.LiveWebsite.URL); err != nil {
+			return RemoteStatusResult{}, wrapError(CodeStatusFailed, ErrStatusFailed, err,
+				"Could not inspect remote website status.",
+				formatTaskFailureDetail("remote-status output has invalid live_website.url: "+err.Error(), res))
+		}
+	}
+
+	return result, nil
 }
 
 func (c *Client) execMise(ctx context.Context, dir string, args ...string) (execx.Result, error) {
