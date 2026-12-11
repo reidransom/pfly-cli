@@ -47,6 +47,12 @@ func TestRedact(t *testing.T) {
 			forbidSub: []string{"r2g_abc123", "r2r_def.456", "r2d_ghi-789", "r2a_jkl_000"},
 		},
 		{
+			name:      "dash git token prefixes",
+			input:     "tokens: gitat_abc123 gitr_def.456 gitd_ghi-789 gitk_jkl_000",
+			wantSub:   []string{"tokens: [REDACTED] [REDACTED] [REDACTED] [REDACTED]"},
+			forbidSub: []string{"gitat_abc123", "gitr_def.456", "gitd_ghi-789", "gitk_jkl_000"},
+		},
+		{
 			name:      "DASH_API_TOKEN key value and env value",
 			input:     `DASH_API_TOKEN="quoted_val" and leaked live-dash-secret-999 and DASH_API_TOKEN=bare_val`,
 			wantSub:   []string{`DASH_API_TOKEN="[REDACTED]"`, "leaked [REDACTED]", "DASH_API_TOKEN=[REDACTED]"},

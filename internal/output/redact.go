@@ -16,6 +16,7 @@ var (
 	rePasswordInline   = regexp.MustCompile(`(?i)\b(password\s*=\s*)([^\s&"'\r\n]+)`)
 	rePasswordJSON     = regexp.MustCompile(`(?i)("password"\s*:\s*")([^"]*)(")`)
 	reR2Token          = regexp.MustCompile(`\br2[grda]_[A-Za-z0-9._-]+`)
+	reDashGitToken     = regexp.MustCompile(`\bgit(?:at|r|d|k)_[A-Za-z0-9._-]+`)
 	reDashTokenDoubleQ = regexp.MustCompile(`(?m)\b(DASH_API_TOKEN\s*=\s*")([^"\r\n]*)(")`)
 	reDashTokenSingleQ = regexp.MustCompile(`(?m)\b(DASH_API_TOKEN\s*=\s*')([^'\r\n]*)(')`)
 	reDashTokenBare    = regexp.MustCompile(`(?m)\b(DASH_API_TOKEN\s*=\s*)([^\s"'\r\n]+)`)
@@ -43,6 +44,7 @@ func RedactWithSecrets(s string, secrets ...string) string {
 	out = reDashTokenSingleQ.ReplaceAllString(out, "${1}"+RedactedPlaceholder+"${3}")
 	out = reDashTokenBare.ReplaceAllString(out, "${1}"+RedactedPlaceholder)
 	out = reR2Token.ReplaceAllString(out, RedactedPlaceholder)
+	out = reDashGitToken.ReplaceAllString(out, RedactedPlaceholder)
 
 	for _, secret := range secrets {
 		if secret != "" {
