@@ -379,12 +379,11 @@ func (c *Client) OriginURL(ctx context.Context, repoDir string) (string, error) 
 	res, err := c.execGit(ctx, repoDir, "remote", "get-url", "origin")
 	if err != nil {
 		lower := strings.ToLower(res.Stderr)
-		if strings.Contains(lower, "no such remote") {
+		if res.ExitCode == 2 || strings.Contains(lower, "no such remote") {
 			return "", newError(CodeNoOrigin, ErrNoOrigin,
-				fmt.Sprintf("repository at %s has no origin remote", repoDir),
-				strings.TrimSpace(res.Stderr))
+				fmt.Sprintf("repository at %s has no origin remote", repoDir), "")
 		}
-		return "", classifyGitError("read git origin URL", res, err)
+		return "", newError(CodeGitCommand, ErrGitCommand, "Cannot read the origin URL.", "")
 	}
 	return strings.TrimSpace(res.Stdout), nil
 }
@@ -412,7 +411,7 @@ func (c *Client) CurrentBranch(ctx context.Context, repoDir string) (string, err
 // DefaultBranch returns the repository's default/live branch name by checking
 // refs/remotes/origin/HEAD and falling back to "main".
 func (c *Client) DefaultBranch(ctx context.Context, repoDir string) (string, error) {
-	res, err := c.execGit(ctx, repoDir, "symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD")
+	res, err := c.execGit(ctx, repoDir, "symbolic-ref", "-q", "refs/remotes/origin/HEAD")
 	if err != nil {
 		if res.ExitCode == 1 {
 			return DefaultLiveBranch, nil
@@ -420,7 +419,7 @@ func (c *Client) DefaultBranch(ctx context.Context, repoDir string) (string, err
 		return "", classifyGitError("determine default git branch", res, err)
 	}
 	ref := strings.TrimSpace(res.Stdout)
-	branch := strings.TrimPrefix(ref, "origin/")
+	branch := strings.TrimPrefix(ref, "refs/remotes/origin/")
 	if branch == "" {
 		return DefaultLiveBranch, nil
 	}
@@ -472,7 +471,7 @@ func (c *Client) fastForwardIfStrictAncestor(ctx context.Context, repoDir, targe
 		return false, nil
 	}
 
-	isAncestor, err := c.isAncestor(ctx, repoDir, "refs/heads/"+target, defaultRef)
+	isAncestor, err := c.IsAncestor(ctx, repoDir, "refs/heads/"+target, defaultRef)
 	if err != nil {
 		return false, err
 	}
@@ -515,7 +514,8 @@ func (c *Client) revParse(ctx context.Context, repoDir, ref string) (string, err
 	return strings.TrimSpace(res.Stdout), nil
 }
 
-func (c *Client) isAncestor(ctx context.Context, repoDir, ancestorRef, descendantRef string) (bool, error) {
+// IsAncestor reports whether the first revision is contained in the second.
+func (c *Client) IsAncestor(ctx context.Context, repoDir, ancestorRef, descendantRef string) (bool, error) {
 	res, err := c.execGit(ctx, repoDir, "merge-base", "--is-ancestor", ancestorRef, descendantRef)
 	if err != nil {
 		if res.ExitCode == 1 {
