@@ -18,6 +18,10 @@ import (
 // DefaultTaskTimeout is the default timeout for mise preview/status tasks.
 const DefaultTaskTimeout = 30 * time.Second
 
+// Mise launches tasks in separate process groups. Let it forward SIGTERM
+// to those groups before forcibly stopping the launcher on cancellation.
+const miseCancelGrace = time.Second
+
 // Options configures a misex Client with injectable command runner, printer, and environment.
 type Options struct {
 	Runner   execx.Runner
@@ -426,10 +430,11 @@ func (c *Client) execMise(ctx context.Context, dir string, args ...string) (exec
 		ctx = context.Background()
 	}
 	return c.runner.Run(ctx, execx.Spec{
-		Name: c.misePath,
-		Args: args,
-		Dir:  dir,
-		Env:  c.env,
+		Name:        c.misePath,
+		Args:        args,
+		Dir:         dir,
+		Env:         c.env,
+		CancelGrace: miseCancelGrace,
 	})
 }
 

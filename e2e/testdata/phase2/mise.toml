@@ -1,0 +1,84 @@
+[env]
+PROVIDER = "directory"
+BUILDER = "heading"
+
+[tasks.preview]
+run = '''
+git branch --show-current >> "$HOSTING/previews"
+printf '{"url":"%s"}\n' "$LOCAL_URL"
+'''
+
+[tasks.local-status]
+run = '''
+printf '{"running":true,"url":"%s"}\n' "$LOCAL_URL"
+'''
+
+[tasks.remote-status]
+run = '''
+set -eu
+if test -f "$HOSTING/interrupt-status"; then
+  echo $$ > "$HOSTING/pid"
+  kill -INT "$CLI_PID"
+  exec sleep 20
+fi
+if test -f "$HOSTING/offline"; then
+  echo 'warning: remote status unavailable: password=fixture-secret' >&2
+  echo '{"shared_preview":null,"live_website":null}'
+  exit 0
+fi
+target() {
+  path="$HOSTING/$PROVIDER/$1"
+  if ! test -d "$path"; then
+    echo null
+    return
+  fi
+  deployed=false
+  if test -e "$path/index.html" || test -e "$path/site.tar"; then deployed=true; fi
+  printf '{"branch":"%s","url":"https://%s.%s.test","deployed":%s,"state":"enabled"}' "$1" "$1" "$PROVIDER" "$deployed"
+}
+printf '{"shared_preview":%s,"live_website":%s}\n' "$(target preview)" "$(target main)"
+'''
+
+[tasks.deploy]
+run = '''
+set -eu
+echo "$PFLY_BRANCH" >> "$HOSTING/attempts"
+echo 'building password=fixture-secret' >&2
+branch=$(git branch --show-current)
+case "$branch" in
+  main) env=live ;;
+  preview) env=preview ;;
+  *) exit 1 ;;
+esac
+url="https://$branch.$PROVIDER.test"
+test "$branch" = "$PFLY_BRANCH"
+test "$env" = "$PFLY_ENVIRONMENT"
+test "$env" != live || test "$url" = "$PFLY_TARGET_URL"
+test "$(git rev-parse HEAD)" = "$PFLY_REVISION"
+test "$(git --git-dir="$ORIGIN" rev-parse "$branch")" = "$PFLY_REVISION"
+path="$HOSTING/$PROVIDER/$branch"
+if test "$branch" = preview && ! test -d "$path"; then
+  mkdir "$path"
+  echo "$url" >> "$HOSTING/targets"
+fi
+if test -f "$HOSTING/deny"; then exit 1; fi
+if test -f "$HOSTING/malformed"; then echo 'bad response password=fixture-secret'; exit 0; fi
+
+case "$BUILDER" in
+  heading) sed 's|^# \(.*\)$|<h1>\1</h1>|' index.md > "$HOSTING/index.html" ;;
+  text) printf '<pre>%s</pre>\n' "$(cat index.md)" > "$HOSTING/index.html" ;;
+  *) exit 1 ;;
+esac
+case "$PROVIDER" in
+  directory) cp "$HOSTING/index.html" "$path/" ;;
+  archive) tar -cf "$path/site.tar" -C "$HOSTING" index.html ;;
+  *) exit 1 ;;
+esac
+echo "$url $PFLY_REVISION" >> "$HOSTING/releases"
+if test -f "$HOSTING/interrupt"; then
+  echo $$ > "$HOSTING/pid"
+  kill -INT "$CLI_PID"
+  exec sleep 20
+fi
+printf '{"branch":"%s","environment":"%s","url":"%s"}\n' "$branch" "$env" "$url"
+'''

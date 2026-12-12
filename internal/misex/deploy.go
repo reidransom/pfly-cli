@@ -48,6 +48,7 @@ func (c *Client) RunDeploy(ctx context.Context, repoRoot string, opts DeployOpti
 		Args:         []string{"run", "--quiet", "--output", "interleave", TaskDeploy},
 		ExtraEnv:     []string{"PFLY_REVISION=" + opts.Revision, "PFLY_BRANCH=" + opts.Branch, "PFLY_ENVIRONMENT=" + opts.Environment},
 		CaptureLimit: 64 << 10,
+		CancelGrace:  miseCancelGrace,
 	}
 	if opts.Environment == "live" {
 		spec.ExtraEnv = append(spec.ExtraEnv, "PFLY_TARGET_URL="+opts.TargetURL)
