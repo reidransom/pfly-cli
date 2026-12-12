@@ -64,10 +64,11 @@ func TestIsURLReachable_HTTPServer(t *testing.T) {
 }
 
 func TestIsURLReachable_TLSServer(t *testing.T) {
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+	srv.StartTLS()
 
 	if !IsURLReachable(context.Background(), srv.URL, 2*time.Second) {
 		t.Fatalf("expected running TLS server %s to be reachable", srv.URL)
