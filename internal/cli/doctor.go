@@ -25,7 +25,7 @@ func newDoctorCommand(app *App) *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "doctor",
-		Short: "Validate a website repository's mise.toml contract",
+		Short: "Verify origin/main and the website's mise.toml tasks",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
@@ -104,7 +104,7 @@ func newDoctorCommand(app *App) *cobra.Command {
 
 	f := cmd.Flags()
 	f.StringVar(&dirFlag, "dir", "", "Path to the website repository to validate")
-	f.DurationVar(&timeout, "timeout", misex.DefaultTaskTimeout, "Maximum time to wait for each task check")
+	f.DurationVar(&timeout, "timeout", misex.DefaultTaskTimeout, "Maximum time to wait for the remote lookup and each task check")
 
 	return cmd
 }

@@ -994,6 +994,11 @@ printf '{"url":"https://expfly-preview.r2ware.app","branch":"preview","environme
 	runGitOrFail(t, realGit, gitEnv, siteDir, "add", ".")
 	runGitOrFail(t, realGit, gitEnv, siteDir, "commit", "-m", "initial compliant site")
 
+	origin := t.TempDir()
+	runGitOrFail(t, realGit, gitEnv, origin, "init", "--bare", "--initial-branch=main")
+	runGitOrFail(t, realGit, gitEnv, siteDir, "remote", "add", "origin", origin)
+	runGitOrFail(t, realGit, gitEnv, siteDir, "push", "-u", "origin", "main")
+
 	// Confirm no pfly.toml exists (AC #14).
 	if _, err := os.Stat(filepath.Join(siteDir, "pfly.toml")); !os.IsNotExist(err) {
 		t.Fatalf("compliant fixture must not require pfly.toml")
@@ -1008,7 +1013,7 @@ printf '{"url":"https://expfly-preview.r2ware.app","branch":"preview","environme
 	if docErr != "" {
 		t.Errorf("pfly doctor unexpected stderr:\n%s", docErr)
 	}
-	expectedChecks := []string{"git_repo", "mise_toml", "mise_install", "required_tasks", "task_preview", "task_local_status", "task_remote_status"}
+	expectedChecks := []string{"git_repo", "remote_main", "mise_toml", "mise_install", "required_tasks", "task_preview", "task_local_status", "task_remote_status"}
 	for _, checkName := range expectedChecks {
 		if !strings.Contains(docOut, "✓ "+checkName+":") {
 			t.Errorf("pfly doctor stdout missing passing check %q:\n%s", checkName, docOut)
@@ -1041,7 +1046,7 @@ printf '{"url":"https://expfly-preview.r2ware.app","branch":"preview","environme
 	if err := json.Unmarshal([]byte(docJSONOut), &docResp); err != nil {
 		t.Fatalf("pfly doctor --json invalid JSON: %v\nraw:\n%s", err, docJSONOut)
 	}
-	if !docResp.OK || docResp.Command != "doctor" || docResp.LocalPreviewURL != previewURL || len(docResp.Checks) != 7 {
+	if !docResp.OK || docResp.Command != "doctor" || docResp.LocalPreviewURL != previewURL || len(docResp.Checks) != len(expectedChecks) {
 		t.Fatalf("unexpected doctor --json payload: %+v", docResp)
 	}
 	for i, wantName := range expectedChecks {

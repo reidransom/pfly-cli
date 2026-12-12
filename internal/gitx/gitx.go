@@ -208,13 +208,22 @@ func (c *Client) CloneOrReuse(ctx context.Context, repoURL, targetDir string) (C
 //   - Otherwise validates the target branch (default "preview") and switches to it only when
 //     the worktree is clean (failing safely with ErrDirtyWorktree / dirty_worktree if dirty):
 //     1. If local target exists: checks it out, and fast-forwards via `merge --ff-only <default>`
-//        ONLY if local target is strictly an ancestor of the default branch (no diverged commits).
+//     ONLY if local target is strictly an ancestor of the default branch (no diverged commits).
 //     2. Else if origin/<target> exists: creates local target tracking origin/<target>.
 //     3. Else: creates local target branched from the default branch (e.g. main).
 func (c *Client) EnsureWorkingBranch(ctx context.Context, repoDir, requestedBranch string) (BranchResult, error) {
 	current, err := c.CurrentBranch(ctx, repoDir)
 	if err != nil {
 		return BranchResult{}, err
+	}
+
+	res, err := c.execGit(ctx, repoDir, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+	if err != nil {
+		if res.ExitCode == 1 {
+			return BranchResult{}, newError(CodeUnbornHead, ErrUnbornHead,
+				"Workspace has no checked-out commit.", "Ask the developer to push the website and root mise.toml to main on origin and verify the default branch.")
+		}
+		return BranchResult{}, classifyGitError("inspect current revision", res, err)
 	}
 
 	defaultBranch, err := c.DefaultBranch(ctx, repoDir)

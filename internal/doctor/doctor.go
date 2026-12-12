@@ -18,6 +18,7 @@ import (
 // Contract check identifiers executed in order by Doctor.Run.
 const (
 	CheckGitRepo          = "git_repo"
+	CheckRemoteMain       = "remote_main"
 	CheckMiseTOML         = "mise_toml"
 	CheckMiseInstall      = "mise_install"
 	CheckRequiredTasks    = "required_tasks"
@@ -52,6 +53,7 @@ type Report struct {
 // GitClient is the narrow read-only Git dependency used by Doctor.
 type GitClient interface {
 	RepoRoot(ctx context.Context, dir string) (string, error)
+	RemoteHead(ctx context.Context, repoDir, branch string) (string, bool, error)
 }
 
 // MiseClient is the narrow mise dependency used by Doctor.
@@ -129,7 +131,7 @@ func Run(ctx context.Context, repoDir string, timeout time.Duration) Report {
 	return New(Options{}).Run(ctx, repoDir, timeout)
 }
 
-// Run executes all 7 repository contract checks in order without modifying Git branches
+// Run executes repository contract checks in order without modifying Git branches
 // or invoking `mise run deploy`.
 func (d *Doctor) Run(ctx context.Context, repoDir string, timeout time.Duration) Report {
 	if ctx == nil {
@@ -150,7 +152,7 @@ func (d *Doctor) Run(ctx context.Context, repoDir string, timeout time.Duration)
 	dir = filepath.Clean(dir)
 
 	report := Report{
-		Checks: make([]Check, 0, 7),
+		Checks: make([]Check, 0, 8),
 	}
 
 	addCheck := func(c Check) {
@@ -177,7 +179,10 @@ func (d *Doctor) Run(ctx context.Context, repoDir string, timeout time.Duration)
 		Message: fmt.Sprintf("Git repository found at %s.", repoRoot),
 	})
 
-	// 2. mise_toml
+	// 2. remote_main
+	addCheck(d.checkRemoteMain(ctx, repoRoot, timeout))
+
+	// 3. mise_toml
 	miseTOML, err := d.mise.CheckRootMiseTOML(repoRoot)
 	if err != nil {
 		addCheck(Check{
@@ -194,7 +199,7 @@ func (d *Doctor) Run(ctx context.Context, repoDir string, timeout time.Duration)
 		Message: fmt.Sprintf("Root mise.toml found at %s.", miseTOML),
 	})
 
-	// 3. mise_install
+	// 4. mise_install
 	if err := d.mise.PrepareWorkspace(ctx, repoRoot); err != nil {
 		addCheck(Check{
 			Name:    CheckMiseInstall,
@@ -210,7 +215,7 @@ func (d *Doctor) Run(ctx context.Context, repoDir string, timeout time.Duration)
 		Message: "Root mise.toml trusted and tools installed.",
 	})
 
-	// 4. required_tasks
+	// 5. required_tasks
 	tasks, err := d.mise.ListTasks(ctx, repoRoot)
 	if err != nil {
 		addCheck(Check{
@@ -252,7 +257,7 @@ func (d *Doctor) Run(ctx context.Context, repoDir string, timeout time.Duration)
 		})
 	}
 
-	// 5. task_preview
+	// 6. task_preview
 	if !taskSet[misex.TaskPreview] {
 		addCheck(Check{
 			Name:    CheckTaskPreview,
@@ -292,7 +297,7 @@ func (d *Doctor) Run(ctx context.Context, repoDir string, timeout time.Duration)
 		}
 	}
 
-	// 6. task_local_status
+	// 7. task_local_status
 	if !taskSet[misex.TaskLocalStatus] {
 		addCheck(Check{
 			Name:    CheckTaskLocalStatus,
@@ -329,7 +334,7 @@ func (d *Doctor) Run(ctx context.Context, repoDir string, timeout time.Duration)
 		}
 	}
 
-	// 7. task_remote_status
+	// 8. task_remote_status
 	if !taskSet[misex.TaskRemoteStatus] {
 		addCheck(Check{
 			Name:    CheckTaskRemoteStatus,
@@ -364,6 +369,31 @@ func (d *Doctor) Run(ctx context.Context, repoDir string, timeout time.Duration)
 	}
 	report.OK = allPassed
 	return report
+}
+
+func (d *Doctor) checkRemoteMain(ctx context.Context, repoRoot string, timeout time.Duration) Check {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	_, exists, err := d.git.RemoteHead(ctx, repoRoot, gitx.DefaultLiveBranch)
+	check := Check{Name: CheckRemoteMain}
+	switch {
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		check.Message = "Timed out checking main on origin."
+		check.Hint = "Check your connection or retry with a longer --timeout."
+	case errors.Is(err, gitx.ErrNoOrigin):
+		check.Message = "The repository has no origin remote."
+		check.Hint = "Connect the website repository with git remote add origin <url>."
+	case err != nil:
+		check.Message = "Could not inspect main on origin."
+		check.Hint = "Check the origin URL, network connection and repository access with git ls-remote --heads origin."
+	case !exists:
+		check.Message = "The main branch is missing on origin."
+		check.Hint = "Commit the website and root mise.toml, then run git push -u origin main."
+	default:
+		check.Passed = true
+		check.Message = "The main branch exists on origin."
+	}
+	return check
 }
 
 func summarizeRemoteStatus(res misex.RemoteStatusResult) string {

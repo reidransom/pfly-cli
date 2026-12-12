@@ -448,11 +448,16 @@ func TestEndToEnd_DoctorCompliantAndFailureModes(t *testing.T) {
 	closedURL := "http://" + ln.Addr().String()
 	_ = ln.Close()
 
-	t.Run("compliant repo passes all 7 checks without modifying branch or calling deploy", func(t *testing.T) {
+	t.Run("compliant repo passes all checks without modifying branch or calling deploy", func(t *testing.T) {
 		homeDir := t.TempDir()
 		env := isolatedToolEnv(t, homeDir)
 		deployMarker := filepath.Join(t.TempDir(), "deploy-invoked")
 		repoDir := createLocalFixtureRepo(t, env, compliantMiseTOML(srv.URL, deployMarker))
+
+		origin := t.TempDir()
+		runGitOrFail(t, env, origin, "init", "--bare", "--initial-branch=main")
+		runGitOrFail(t, env, repoDir, "remote", "add", "origin", origin)
+		runGitOrFail(t, env, repoDir, "push", "-u", "origin", "main")
 
 		// Human mode.
 		app, stdout, stderr := newIsolatedApp(env, repoDir, nil, nil)
@@ -465,6 +470,7 @@ func TestEndToEnd_DoctorCompliantAndFailureModes(t *testing.T) {
 		}
 		for _, checkName := range []string{
 			doctor.CheckGitRepo,
+			doctor.CheckRemoteMain,
 			doctor.CheckMiseTOML,
 			doctor.CheckMiseInstall,
 			doctor.CheckRequiredTasks,
@@ -499,7 +505,7 @@ func TestEndToEnd_DoctorCompliantAndFailureModes(t *testing.T) {
 		if err := json.Unmarshal(stdoutJSON.Bytes(), &docResp); err != nil {
 			t.Fatalf("doctor --json invalid JSON: %v\nraw: %q", err, stdoutJSON.String())
 		}
-		if !docResp.OK || docResp.Command != "doctor" || docResp.LocalPreviewURL != srv.URL || len(docResp.Checks) != 7 {
+		if !docResp.OK || docResp.Command != "doctor" || docResp.LocalPreviewURL != srv.URL || len(docResp.Checks) != 8 {
 			t.Fatalf("unexpected doctor --json response: %+v", docResp)
 		}
 		for _, c := range docResp.Checks {
@@ -816,5 +822,63 @@ func TestTranslateErrorMappings(t *testing.T) {
 		if got.Code != tc.code || got.Message != tc.want || got.Details != "stderr output" {
 			t.Errorf("misex %s => (%q, %q, %q), want (%q, %q, stderr output)", tc.code, got.Code, got.Message, got.Details, tc.code, tc.want)
 		}
+	}
+}
+
+func TestDoctorRemoteMainFailures(t *testing.T) {
+	requireRealGitAndMise(t)
+	env := isolatedToolEnv(t, t.TempDir())
+	repo := createLocalFixtureRepo(t, env, "")
+	origin := t.TempDir()
+	runGitOrFail(t, env, origin, "init", "--bare", "--initial-branch=main")
+
+	checkFailure := func(hint string, args ...string) {
+		t.Helper()
+		app, stdout, stderr := newIsolatedApp(env, repo, nil, nil)
+		code := ExecuteCommand(NewRootCommand(app), app, append([]string{"doctor", "--json"}, args...))
+		var report doctorJSONOutput
+		if code == 0 || stderr.Len() > 0 || json.Unmarshal(stdout.Bytes(), &report) != nil || len(report.Checks) != 3 {
+			t.Fatalf("doctor exit=%d stdout=%s stderr=%s", code, stdout, stderr)
+		}
+		check := report.Checks[1]
+		if check.Name != doctor.CheckRemoteMain || check.Passed || !strings.Contains(check.Hint, hint) || report.Checks[2].Name != doctor.CheckMiseTOML {
+			t.Fatalf("expected remote_main failure with %q and independent mise check, got %+v", hint, report.Checks)
+		}
+	}
+	checkFailure("git remote add")
+	runGitOrFail(t, env, repo, "remote", "add", "origin", origin)
+	checkFailure("git push")
+	runGitOrFail(t, env, repo, "push", "-u", "origin", "main")
+	runGitOrFail(t, env, origin, "update-ref", "-d", "refs/heads/main")
+	checkFailure("git push")
+	runGitOrFail(t, env, repo, "rev-parse", "--verify", "origin/main")
+	if refs := runGitOrFail(t, env, origin, "for-each-ref"); refs != "" {
+		t.Fatalf("unexpected remote refs: %s", refs)
+	}
+	if _, err := os.Stat(filepath.Join(repo, ".git", "FETCH_HEAD")); !os.IsNotExist(err) {
+		t.Fatal("unexpected fetch")
+	}
+	app, stdout, _ := newIsolatedApp(env, repo, nil, nil)
+	if code := ExecuteCommand(NewRootCommand(app), app, []string{"doctor"}); code == 0 || !strings.Contains(stdout.String(), "git push -u origin main") {
+		t.Fatalf("missing human handoff remedy: %s", stdout)
+	}
+	runGitOrFail(t, env, repo, "remote", "set-url", "origin", filepath.Join(origin, "missing"))
+	checkFailure("repository access")
+	checkFailure("--timeout", "--timeout", "1ns")
+}
+
+func TestOpenEmptyClone(t *testing.T) {
+	requireRealGitAndMise(t)
+	env := isolatedToolEnv(t, t.TempDir())
+	origin := filepath.Join(t.TempDir(), "empty.git")
+	cwd := t.TempDir()
+	runGitOrFail(t, env, cwd, "init", "--bare", "--initial-branch=main", origin)
+	app, stdout, stderr := newIsolatedApp(env, cwd, nil, nil)
+	code := ExecuteCommand(NewRootCommand(app), app, []string{"open", origin, "--json"})
+	if code == 0 || !strings.Contains(stdout.String(), gitx.CodeUnbornHead) || !strings.Contains(stdout.String(), "developer") {
+		t.Fatalf("open exit=%d stdout=%s stderr=%s", code, stdout, stderr)
+	}
+	if branch := runGitOrFail(t, env, filepath.Join(cwd, "empty"), "symbolic-ref", "--short", "HEAD"); branch != "main" {
+		t.Fatalf("empty clone switched to %s", branch)
 	}
 }

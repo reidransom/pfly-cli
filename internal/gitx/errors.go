@@ -16,6 +16,7 @@ const (
 	CodeNoOrigin          = "no_origin"
 	CodeRepoMismatch      = "repo_mismatch"
 	CodeTargetNotEmpty    = "target_not_empty"
+	CodeUnbornHead        = "unborn_head"
 	CodeDetachedHead      = "detached_head"
 	CodeDirtyWorktree     = "dirty_worktree"
 	CodeGitCommand        = "git_command_failed"
@@ -29,6 +30,7 @@ var (
 	ErrNoOrigin          = errors.New("git remote origin not configured")
 	ErrRepoMismatch      = errors.New("directory belongs to a different repository")
 	ErrTargetNotEmpty    = errors.New("target directory is not empty")
+	ErrUnbornHead        = errors.New("workspace has no checked-out commit")
 	ErrDetachedHead      = errors.New("repository is in detached HEAD state")
 	ErrDirtyWorktree     = errors.New("workspace has uncommitted changes")
 	ErrGitCommand        = errors.New("git command failed")

@@ -116,6 +116,8 @@ func translateError(err error, fallbackCode, fallbackMessage string) *CLIError {
 			msg = "Target folder already contains a different website."
 		case gitx.CodeTargetNotEmpty:
 			msg = "Target folder already exists and is not empty."
+		case gitx.CodeUnbornHead:
+			msg = "This workspace is empty. Ask the developer to finish setting up the website."
 		case gitx.CodeDetachedHead:
 			msg = "Workspace is not on a working version."
 		case gitx.CodeDirtyWorktree:
