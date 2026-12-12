@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -64,28 +63,22 @@ func TestPublishPlanReview(t *testing.T) {
 		strings.Contains(out+diag, "never-show") || strings.Contains(diag, "[y/N]") {
 		t.Fatalf("unexpected response %s %s", out, diag)
 	}
-	origin, err := filepath.EvalSymlinks(f.bare)
-	if err != nil {
-		t.Fatal(err)
-	}
-	data := fmt.Sprintf(`["pfly-publish-v1","local:%s","preview","%s","main","%s","https://live.example.org"]`, origin, revision, f.base)
-	id := fmt.Sprintf("%x", sha256.Sum256([]byte(data)))
 	var wire struct{ Plan map[string]string }
-	if err := json.Unmarshal([]byte(out), &wire); err != nil || len(wire.Plan) != 7 || wire.Plan["plan_id"] != id ||
+	if err := json.Unmarshal([]byte(out), &wire); err != nil || len(wire.Plan) != 6 ||
 		wire.Plan["source_branch"] != "preview" || wire.Plan["revision"] != revision || wire.Plan["base_revision"] != f.base ||
 		wire.Plan["target_url"] != "https://live.example.org" || wire.Plan["target_branch"] != "main" ||
 		wire.Plan["subject"] != "New title password=[REDACTED]" {
-		t.Fatalf("unexpected plan %s, want ID %s", out, id)
+		t.Fatalf("unexpected plan %s", out)
 	}
 
-	for _, invalid := range []string{"", "yes", strings.ToUpper(id), id + " ", strings.Repeat("0", 64)} {
+	for _, invalid := range []string{"", "yes", "HEAD", revision[:12], revision + " ", f.base, strings.Repeat("0", 64)} {
 		if err := a.confirmPublish(t.Context(), r.Plan, &invalid); err == nil || translateError(err, "", "").Code != "approval_stale" {
 			t.Fatalf("unexpected confirmation for %q: %v", invalid, err)
 		}
 	}
 	r = newDeploymentReport()
-	p, err = a.reviewPublish(t.Context(), w, &r, &id)
-	if err != nil || p.PlanID != id || r.Plan != nil {
+	p, err = a.reviewPublish(t.Context(), w, &r, &revision)
+	if err != nil || p.Revision != revision || r.Plan != nil {
 		t.Fatalf("confirmation failed: %+v %v", p, err)
 	}
 	if err := w.revalidatePublish(t.Context(), p); err != nil {
@@ -215,9 +208,10 @@ func TestPublishPlanRedirectedInput(t *testing.T) {
 		a, _, diag := newIsolatedApp(nil, "", nil, nil)
 		a.Stdin = file
 		a.InitPrinter()
-		err := a.confirmPublish(t.Context(), &publishPlan{PlanID: "plan-id-example"}, nil)
+		revision := strings.Repeat("a", 40)
+		err := a.confirmPublish(t.Context(), &publishPlan{Revision: revision}, nil)
 		if err == nil || translateError(err, "", "").Code != "authorization_required" ||
-			strings.Contains(diag.String(), "[y/N]") || !strings.Contains(diag.String(), "plan-id-example") {
+			strings.Contains(diag.String(), "[y/N]") || !strings.Contains(diag.String(), revision) || strings.Contains(diag.String(), "Plan ID") {
 			t.Fatalf("unexpected confirmation: %s %v", diag, err)
 		}
 	}

@@ -2,9 +2,6 @@ package cli
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"strings"
 
 	"github.com/reidransom/pfly-cli/internal/bootstrap"
@@ -15,7 +12,6 @@ import (
 )
 
 type publishPlan struct {
-	PlanID       string `json:"plan_id"`
 	SourceBranch string `json:"source_branch"`
 	Revision     string `json:"revision"`
 	Subject      string `json:"subject"`
@@ -27,16 +23,8 @@ type publishPlan struct {
 	source gitx.Snapshot // Original checkout and local main for safe application and recovery.
 }
 
-func (p *publishPlan) digest() string {
-	data, _ := json.Marshal([]string{
-		"pfly-publish-v1", p.source.Origin, p.SourceBranch, p.Revision, p.TargetBranch, p.BaseRevision, p.TargetURL,
-	})
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:])
-}
-
 func approvalStale() error {
-	return NewError("approval_stale", "The confirmation does not match the current publication plan. Review the plan again.")
+	return NewError("approval_stale", "The revision or publication target changed. Review the publication again.")
 }
 
 // reviewPublish and revalidatePublish run under the same writer lock as application.
@@ -130,8 +118,7 @@ func (w *lockedWorkspace) planPublish(ctx context.Context, r *deploymentReport, 
 		SourceBranch: s.Branch, Revision: s.Revision, Subject: output.RedactWithSecrets(subject, token),
 		BaseRevision: heads.Main, TargetBranch: gitx.DefaultLiveBranch, TargetURL: target, source: s, dash: dash,
 	}
-	p.PlanID = p.digest()
-	if approved != nil && approved.PlanID != p.PlanID {
+	if approved != nil && approved.TargetURL != target {
 		return nil, approvalStale()
 	}
 

@@ -15,18 +15,18 @@ func (a *App) confirmPublish(ctx context.Context, p *publishPlan, confirm *strin
 		return err
 	}
 	if !a.Printer.IsJSON() {
-		a.Printer.Notice(fmt.Sprintf("Working version: %s\nRevision: %s %q\nLive base: %s\nLive Website: %s\nPlan ID: %s",
-			p.SourceBranch, p.Revision, p.Subject, p.BaseRevision, p.TargetURL, p.PlanID))
+		a.Printer.Notice(fmt.Sprintf("Working version: %s\nRevision: %s %q\nLive base: %s\nLive Website: %s",
+			p.SourceBranch, p.Revision, p.Subject, p.BaseRevision, p.TargetURL))
 	}
 	if confirm != nil {
-		if *confirm != p.PlanID {
-			return approvalStale()
+		if *confirm != p.Revision {
+			return NewError("approval_stale", "Provide the full commit SHA of the reviewed working revision. Review the current revision before publishing.")
 		}
 		return nil
 	}
 	in, ok := a.Stdin.(*os.File)
 	if a.Printer.IsJSON() || !ok || !term.IsTerminal(int(in.Fd())) {
-		return NewError("authorization_required", "Review the publication plan and confirm it with pfly publish --confirm <plan-id>.")
+		return NewError("authorization_required", "Review the revision and live address, then run pfly publish --confirm <commit-sha> with the full reviewed SHA.")
 	}
 	a.Printer.Notice("Publish this revision to the Live Website? [y/N]")
 	if !readPublishYes(ctx, in) {

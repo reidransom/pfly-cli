@@ -18,18 +18,18 @@ func newPublishCommand(app *App) *cobra.Command {
 		Short: "Publish a reviewed working version to the Live Website",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			var id *string
+			var revision *string
 			if cmd.Flags().Changed("confirm") {
-				id = &confirm
+				revision = &confirm
 			}
 			r := newDeploymentReport()
 			r.Branch = gitx.DefaultLiveBranch
-			err := app.publish(cmd.Context(), &r, dir, id, timeout)
+			err := app.publish(cmd.Context(), &r, dir, revision, timeout)
 			return r.render(app.Printer, "publish", err)
 		},
 	}
 	cmd.Flags().StringVar(&dir, "dir", "", "Path inside your website workspace")
-	cmd.Flags().StringVar(&confirm, "confirm", "", "Confirm the reviewed publication plan by ID")
+	cmd.Flags().StringVar(&confirm, "confirm", "", "Publish the reviewed revision by its full commit SHA")
 	cmd.Flags().DurationVar(&timeout, "timeout", misex.DefaultDeployTimeout, "Maximum time to publish the Live Website")
 	return cmd
 }

@@ -128,7 +128,7 @@ func (r *approvalRunner) publish(want string) deploymentReport {
 	a.Runner = r
 	args := []string{"publish", "--json", "--verbose"}
 	if r.plan != nil {
-		args = append(args, "--confirm", r.plan.PlanID)
+		args = append(args, "--confirm", r.plan.Revision)
 	}
 	code := ExecuteCommand(NewRootCommand(a), a, args)
 	var got deploymentReport

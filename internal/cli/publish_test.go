@@ -83,7 +83,7 @@ func TestPublishDeployRetry(t *testing.T) {
 		{"", "", gitx.PushUpToDate, "succeeded"},
 	} {
 		f.env = execx.MergeEnv(f.env, "SHARE_MODE="+tc.mode)
-		got := f.publish(tc.code, "--confirm", p.PlanID)
+		got := f.publish(tc.code, "--confirm", p.Revision)
 		if got.Push != tc.push || got.Deploy != tc.deploy || got.Revision != p.Revision || got.WorkspaceBranch != "draft" ||
 			tc.code != "" && (got.LiveWebsiteChanged != nil || got.URL != "" || !strings.Contains(got.Recovery, "pfly status")) ||
 			tc.code == "" && (got.LiveWebsiteChanged == nil || !*got.LiveWebsiteChanged || got.URL != p.TargetURL) ||
@@ -92,9 +92,8 @@ func TestPublishDeployRetry(t *testing.T) {
 		}
 		f.checkPublished(p.Revision, p.Revision, "draft", i+1)
 		if i == 0 {
-			// Require a new review at equality. No further push may run.
+			// A fresh confirmation of the same SHA must retry deployment only.
 			f.write(".git/hooks/pre-push", "#!/bin/sh\nexit 1\n")
-			p = f.publish("approval_stale", "--confirm", p.PlanID).Plan
 		}
 	}
 }
@@ -138,7 +137,7 @@ func TestPublishPushRecovery(t *testing.T) {
 			if tc.mode == "in use" {
 				f.git("worktree", "add", filepath.Join(t.TempDir(), "other"), "main")
 			}
-			got := f.publish(tc.code, "--confirm", p.PlanID)
+			got := f.publish(tc.code, "--confirm", p.Revision)
 			if got.Push != tc.push || got.WorkspaceBranch != branch || got.LiveWebsiteChanged == nil ||
 				(count == 0 && (got.Deploy != "not_attempted" || *got.LiveWebsiteChanged || got.URL != "")) ||
 				(count == 1 && (got.Deploy != "succeeded" || !*got.LiveWebsiteChanged || got.URL != p.TargetURL || !strings.Contains(got.Recovery, "Do not publish"))) {
@@ -160,14 +159,15 @@ func TestPublishHuman(t *testing.T) {
 	t.Parallel()
 	f := publishFixture(t)
 	f.git("branch", "-D", "main")
-	p := f.publish("authorization_required").Plan
+	// A caller that already reviewed this commit can publish it directly.
+	revision := f.git("rev-parse", "HEAD")
 	a, out, diag := newIsolatedApp(f.env, f.dir, &spyBrowser{}, &spyAuthService{})
-	code := ExecuteCommand(NewRootCommand(a), a, []string{"publish", "--confirm", p.PlanID})
+	code := ExecuteCommand(NewRootCommand(a), a, []string{"publish", "--confirm", revision})
 	if code != 0 || !strings.Contains(out.String(), "Your Live Website has been published.") ||
-		!strings.Contains(out.String(), p.TargetURL) || !strings.Contains(diag.String(), p.PlanID) {
+		!strings.Contains(out.String(), "https://live.example.org") || !strings.Contains(diag.String(), revision) {
 		t.Fatalf("unexpected output: %d %s %s", code, out, diag)
 	}
-	f.checkPublished(p.Revision, p.Revision, "draft", 1)
+	f.checkPublished(revision, revision, "draft", 1)
 }
 
 type interruptedPush struct {
@@ -210,7 +210,7 @@ func TestPublishLostPushResponse(t *testing.T) {
 			a.Runner = &interruptedPush{Runner: a.Runner, mode: tc.mode, cancel: cancel}
 			root := NewRootCommand(a)
 			root.SetContext(ctx)
-			code := ExecuteCommand(root, a, []string{"publish", "--confirm", p.PlanID, "--json"})
+			code := ExecuteCommand(root, a, []string{"publish", "--confirm", p.Revision, "--json"})
 			var got deploymentReport
 			if err := json.Unmarshal(out.Bytes(), &got); err != nil || code == 0 || got.Error == nil || got.Error.Code != tc.code ||
 				got.Push != tc.push || got.Deploy != "not_attempted" || got.Recovery == "" || got.WorkspaceBranch != "draft" {
