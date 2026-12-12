@@ -1,7 +1,7 @@
 ---
 layout: guide
-title: The pFly workflow
-description: Start with a repository link. Edit your website on your computer, share a preview for feedback, and publish the revision you approve.
+title: pfly-cli
+description: Edit your website on your computer, share a preview for feedback, and publish your changes when you’re ready.
 ---
 
 ## Open your website

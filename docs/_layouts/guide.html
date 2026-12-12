@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{{ page.title | escape }} · {{ site.title }}</title>
     <meta name="description" content="{{ page.description | escape }}">
-    <link rel="icon" href="assets/paper-dragon-icon.png">
+    <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
     <link rel="stylesheet" href="assets/guide.css">
     <script defer src="assets/guide.js"></script>
   </head>
@@ -27,10 +27,10 @@
     <main>
       <div class="wrap intro">
         <div>
-          <h1>{{ page.title | escape }}</h1>
+          <h1><img src="assets/favicon.svg" width="64" height="64" alt="">{{ page.title | escape }}</h1>
           <p>{{ page.description | escape }}</p>
         </div>
-        <img src="assets/paper-dragon-docs.png" width="1536" height="1024" alt="">
+        {% include workflow.html %}
       </div>
       <div class="wrap reading">
         <nav aria-label="On this page" class="contents">
