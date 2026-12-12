@@ -100,6 +100,7 @@ func TestDoctorRun_AllChecksPassWithRealHTTPServer(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	deployed := true
 	gitStub := &stubGit{root: "/tmp/site"}
 	miseStub := &stubMise{
 		tasks:          []string{"preview", "local-status", "remote-status", "deploy"},
@@ -109,7 +110,7 @@ func TestDoctorRun_AllChecksPassWithRealHTTPServer(t *testing.T) {
 			LiveWebsite: &misex.RemoteEnvironmentStatus{
 				Branch:   "main",
 				URL:      "https://example.com",
-				Deployed: true,
+				Deployed: &deployed,
 				State:    "ready",
 			},
 		},
@@ -433,4 +434,14 @@ func checksByName(checks []Check) map[string]Check {
 		out[c.Name] = c
 	}
 	return out
+}
+
+func TestRemoteStatusSummaryPreservesWarnings(t *testing.T) {
+	got := summarizeRemoteStatus(misex.RemoteStatusResult{
+		Warnings:    []string{"warning: remote status unavailable"},
+		LiveWebsite: &misex.RemoteEnvironmentStatus{Branch: "main"},
+	})
+	if !strings.Contains(got, "warning: remote status unavailable") || strings.Contains(got, "deployed") {
+		t.Fatalf("ambiguous remote status summary %q", got)
+	}
 }

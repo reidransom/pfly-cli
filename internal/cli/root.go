@@ -5,8 +5,10 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/spf13/cobra"
 
@@ -249,8 +251,11 @@ func ExecuteCommand(root *cobra.Command, app *App, args []string) int {
 
 // Main is the process entrypoint used by cmd/pfly.
 func Main(args []string) int {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	app := NewApp()
 	root := NewRootCommand(app)
+	root.SetContext(ctx)
 	return ExecuteCommand(root, app, args)
 }
 

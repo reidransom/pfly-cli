@@ -58,15 +58,29 @@ type LocalPreviewStatus struct {
 type RemoteEnvironmentStatus struct {
 	Branch     string `json:"branch,omitempty"`
 	URL        string `json:"url,omitempty"`
-	Deployed   bool   `json:"deployed"`
+	Deployed   *bool  `json:"deployed"`
 	State      string `json:"state,omitempty"`
 	DeployedAt string `json:"deployed_at,omitempty"`
 }
 
+// Degraded reports when inspection cannot establish deployment status, even
+// if the provider included a fallback deployed:false.
+func (s *RemoteEnvironmentStatus) Degraded() bool {
+	if s == nil || s.Deployed == nil {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(s.State)) {
+	case "degraded", "unavailable", "error", "unknown", "inspection_failed":
+		return true
+	}
+	return false
+}
+
 // RemoteStatusResult is the JSON contract emitted on stdout by `mise run remote-status`.
 type RemoteStatusResult struct {
-	SharedPreview *RemoteEnvironmentStatus `json:"shared_preview,omitempty"`
-	LiveWebsite   *RemoteEnvironmentStatus `json:"live_website,omitempty"`
+	SharedPreview *RemoteEnvironmentStatus `json:"shared_preview"`
+	LiveWebsite   *RemoteEnvironmentStatus `json:"live_website"`
+	Warnings      []string                 `json:"-"`
 }
 
 // New constructs a Client with defaults for any omitted Options fields.
@@ -322,6 +336,8 @@ func (c *Client) RunRemoteStatus(ctx context.Context, repoRoot string, timeout t
 
 	c.verbosef("running mise %s task in %s", TaskRemoteStatus, cleanRoot)
 	res, err := c.execMise(runCtx, cleanRoot, "run", "--quiet", "--output", "interleave", TaskRemoteStatus)
+	token, _ := execx.EnvValue(c.env, "DASH_API_TOKEN")
+	res.Stderr = output.RedactWithSecrets(res.Stderr, token, os.Getenv("DASH_API_TOKEN"))
 	if err != nil {
 		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 			reason := fmt.Sprintf("%s task timed out after %s", TaskRemoteStatus, timeout)
@@ -332,10 +348,6 @@ func (c *Client) RunRemoteStatus(ctx context.Context, repoRoot string, timeout t
 		return RemoteStatusResult{}, wrapError(CodeStatusFailed, ErrStatusFailed, err,
 			"Could not inspect remote website status.",
 			commandDetail(res))
-	}
-
-	if stderr := strings.TrimSpace(res.Stderr); stderr != "" {
-		c.verbosef("mise %s stderr: %s", TaskRemoteStatus, stderr)
 	}
 
 	var rawMap map[string]json.RawMessage
@@ -375,6 +387,14 @@ func (c *Client) RunRemoteStatus(ctx context.Context, repoRoot string, timeout t
 		}
 	}
 
+	for line := range strings.SplitSeq(res.Stderr, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.Contains(strings.ToLower(line), "warning:") {
+			result.Warnings = append(result.Warnings, line)
+		} else if line != "" {
+			c.verbosef("mise %s stderr: %s", TaskRemoteStatus, line)
+		}
+	}
 	return result, nil
 }
 

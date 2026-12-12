@@ -8,6 +8,8 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"syscall"
+	"time"
 )
 
 // Spec describes an external command invocation.
@@ -20,13 +22,16 @@ type Spec struct {
 	Stdin        io.Reader // Optional stdin source.
 	StdoutWriter io.Writer // Optional additional writer to stream stdout while still capturing it.
 	StderrWriter io.Writer // Optional additional writer to stream stderr while still capturing it.
+	CaptureLimit int       // Maximum bytes retained per stream (zero means unlimited). Writers receive all bytes.
 }
 
 // Result holds the captured output and exit status of a completed command.
 type Result struct {
-	Stdout   string
-	Stderr   string
-	ExitCode int
+	Stdout          string
+	Stderr          string
+	ExitCode        int
+	StdoutTruncated bool
+	StderrTruncated bool
 }
 
 // Runner executes external commands and resolves binaries on PATH.
@@ -72,28 +77,34 @@ func (r *OSRunner) Run(ctx context.Context, spec Spec) (Result, error) {
 	}
 
 	cmd := exec.CommandContext(ctx, name, spec.Args...)
+	// Git and mise may spawn helpers that keep the output pipes open. Kill
+	// their group on cancellation, never on a successful preview launch.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	cmd.WaitDelay = time.Second
 	cmd.Dir = spec.Dir
 	cmd.Env = env
 	if spec.Stdin != nil {
 		cmd.Stdin = spec.Stdin
 	}
 
-	var stdoutBuf, stderrBuf bytes.Buffer
-	if spec.StdoutWriter != nil {
-		cmd.Stdout = io.MultiWriter(&stdoutBuf, spec.StdoutWriter)
-	} else {
-		cmd.Stdout = &stdoutBuf
-	}
-	if spec.StderrWriter != nil {
-		cmd.Stderr = io.MultiWriter(&stderrBuf, spec.StderrWriter)
-	} else {
-		cmd.Stderr = &stderrBuf
-	}
+	stdoutBuf := capture{limit: spec.CaptureLimit}
+	stderrBuf := capture{limit: spec.CaptureLimit}
+	cmd.Stdout = stdoutBuf.tee(spec.StdoutWriter)
+	cmd.Stderr = stderrBuf.tee(spec.StderrWriter)
 
 	err := cmd.Run()
+	if errors.Is(err, exec.ErrWaitDelay) {
+		// The launcher exited but a child still owns its pipes.
+		_ = cmd.Cancel()
+	}
 	res := Result{
-		Stdout: stdoutBuf.String(),
-		Stderr: stderrBuf.String(),
+		Stdout:          stdoutBuf.buf.String(),
+		Stderr:          stderrBuf.buf.String(),
+		StdoutTruncated: stdoutBuf.truncated,
+		StderrTruncated: stderrBuf.truncated,
 	}
 	if err == nil {
 		return res, nil
@@ -106,6 +117,29 @@ func (r *OSRunner) Run(ctx context.Context, spec Spec) (Result, error) {
 		res.ExitCode = -1
 	}
 	return res, err
+}
+
+type capture struct {
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func (c *capture) tee(w io.Writer) io.Writer {
+	if w == nil {
+		return c
+	}
+	return io.MultiWriter(c, w)
+}
+
+func (c *capture) Write(p []byte) (int, error) {
+	n := len(p)
+	if c.limit > 0 && n > c.limit-c.buf.Len() {
+		p = p[:c.limit-c.buf.Len()]
+		c.truncated = true
+	}
+	c.buf.Write(p)
+	return n, nil
 }
 
 func (r *OSRunner) resolveEnv(spec Spec) []string {

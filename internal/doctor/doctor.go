@@ -398,16 +398,20 @@ func (d *Doctor) checkRemoteMain(ctx context.Context, repoRoot string, timeout t
 
 func summarizeRemoteStatus(res misex.RemoteStatusResult) string {
 	var parts []string
-	if res.SharedPreview != nil && res.SharedPreview.Deployed {
+	if !res.SharedPreview.Degraded() && *res.SharedPreview.Deployed {
 		parts = append(parts, "shared_preview")
 	}
-	if res.LiveWebsite != nil && res.LiveWebsite.Deployed {
+	if !res.LiveWebsite.Degraded() && *res.LiveWebsite.Deployed {
 		parts = append(parts, "live_website")
 	}
-	if len(parts) == 0 {
-		return "Remote status task returned valid JSON."
+	message := "Remote status task returned valid JSON."
+	if len(parts) > 0 {
+		message = fmt.Sprintf("Remote status task returned valid JSON (%s deployed).", strings.Join(parts, ", "))
 	}
-	return fmt.Sprintf("Remote status task returned valid JSON (%s deployed).", strings.Join(parts, ", "))
+	if len(res.Warnings) > 0 {
+		message += " " + strings.Join(res.Warnings, " ")
+	}
+	return message
 }
 
 func errorSummary(err error, fallback string) string {

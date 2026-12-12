@@ -698,10 +698,10 @@ func TestRunRemoteStatus_ValidPayloads(t *testing.T) {
 		if len(runner.calls) != 1 || !reflect.DeepEqual(runner.calls[0].Args, wantArgs) || runner.calls[0].Dir != repoRoot {
 			t.Fatalf("unexpected invocation: %+v", runner.calls)
 		}
-		if got.SharedPreview == nil || got.SharedPreview.Branch != "preview" || got.SharedPreview.URL != "https://expfly-preview.r2ware.app" || !got.SharedPreview.Deployed || got.SharedPreview.State != "ready" || got.SharedPreview.DeployedAt != "2026-12-10T15:30:00Z" {
+		if got.SharedPreview == nil || got.SharedPreview.Branch != "preview" || got.SharedPreview.URL != "https://expfly-preview.r2ware.app" || got.SharedPreview.Deployed == nil || !*got.SharedPreview.Deployed || got.SharedPreview.State != "ready" || got.SharedPreview.DeployedAt != "2026-12-10T15:30:00Z" {
 			t.Fatalf("unexpected SharedPreview: %+v", got.SharedPreview)
 		}
-		if got.LiveWebsite == nil || got.LiveWebsite.Branch != "main" || got.LiveWebsite.URL != "https://expfly.com" || !got.LiveWebsite.Deployed || got.LiveWebsite.State != "ready" || got.LiveWebsite.DeployedAt != "2026-12-09T18:10:00Z" {
+		if got.LiveWebsite == nil || got.LiveWebsite.Branch != "main" || got.LiveWebsite.URL != "https://expfly.com" || got.LiveWebsite.Deployed == nil || !*got.LiveWebsite.Deployed || got.LiveWebsite.State != "ready" || got.LiveWebsite.DeployedAt != "2026-12-09T18:10:00Z" {
 			t.Fatalf("unexpected LiveWebsite: %+v", got.LiveWebsite)
 		}
 	})
@@ -735,7 +735,7 @@ func TestRunRemoteStatus_ValidPayloads(t *testing.T) {
 		if err != nil {
 			t.Fatalf("RunRemoteStatus returned error: %v", err)
 		}
-		if got.SharedPreview == nil || got.SharedPreview.Deployed || got.SharedPreview.DeployedAt != "" || got.SharedPreview.URL != "" {
+		if got.SharedPreview == nil || got.SharedPreview.Deployed == nil || *got.SharedPreview.Deployed || got.SharedPreview.DeployedAt != "" || got.SharedPreview.URL != "" {
 			t.Fatalf("unexpected SharedPreview: %+v", got.SharedPreview)
 		}
 		if got.LiveWebsite != nil {
@@ -994,7 +994,10 @@ printf '{"shared_preview":null,"live_website":null}\n'
 '''
 
 [tasks.deploy]
-run = "echo deploy"
+run = '''
+test -n "$PFLY_REVISION"
+printf '{"branch":"%s","environment":"%s","url":"https://site.test"}\n' "$PFLY_BRANCH" "$PFLY_ENVIRONMENT"
+'''
 `
 	if err := os.WriteFile(filepath.Join(repoRoot, "mise.toml"), []byte(miseTOML), 0o644); err != nil {
 		t.Fatalf("write mise.toml: %v", err)
@@ -1061,5 +1064,48 @@ run = "echo deploy"
 	}
 	if remoteStatus.SharedPreview != nil || remoteStatus.LiveWebsite != nil {
 		t.Fatalf("expected nil remote environments, got %+v", remoteStatus)
+	}
+
+	opts := deployOptions()
+	opts.Branch, opts.Environment = "main", "live"
+	deployed, err := client.RunDeploy(ctx, repoRoot, opts)
+	if err != nil || deployed.URL != "https://site.test" || deployed.Environment != "live" {
+		t.Fatalf("RunDeploy against real mise returned %+v, %v", deployed, err)
+	}
+}
+
+func TestRemoteStatusPreservesWarningsAndUnknownDeployment(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		live     string
+		stderr   string
+		degraded bool
+	}{
+		{"unavailable", "null", "warning: remote status unavailable: private-value gitat_secret", true},
+		{"missing preview only", `{"branch":"main","deployed":false,"state":"not_deployed"}`, "", false},
+		{"missing deployed", `{"branch":"main","state":"ready"}`, "", true},
+		{"degraded", `{"branch":"main","deployed":false,"state":"degraded"}`, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &fakeRunner{fn: func(context.Context, execx.Spec) (execx.Result, error) {
+				return execx.Result{Stdout: `{"shared_preview":null,"live_website":` + tc.live + "}", Stderr: "inspecting...\n" + tc.stderr}, nil
+			}}
+			client := New(Options{Runner: runner, Env: []string{"DASH_API_TOKEN=private-value"}})
+			got, err := client.RunRemoteStatus(t.Context(), t.TempDir(), DefaultTaskTimeout)
+			if err != nil || got.SharedPreview != nil || got.LiveWebsite.Degraded() != tc.degraded {
+				t.Fatalf("status %+v, %v", got, err)
+			}
+			if tc.live == "null" {
+				if got.LiveWebsite != nil || !reflect.DeepEqual(got.Warnings, []string{"warning: remote status unavailable: [REDACTED] [REDACTED]"}) {
+					t.Fatalf("unexpected unavailable status %+v", got)
+				}
+				return
+			}
+			live := got.LiveWebsite
+			if len(got.Warnings) > 0 || live == nil || (live.Deployed != nil) != strings.Contains(tc.live, `"deployed"`) ||
+				live.Deployed != nil && *live.Deployed {
+				t.Fatalf("unexpected live status %+v, warnings %v", live, got.Warnings)
+			}
+		})
 	}
 }
