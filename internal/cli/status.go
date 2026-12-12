@@ -1,0 +1,262 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/reidransom/pfly-cli/internal/auth"
+	"github.com/reidransom/pfly-cli/internal/execx"
+	"github.com/reidransom/pfly-cli/internal/gitx"
+	"github.com/reidransom/pfly-cli/internal/misex"
+	"github.com/reidransom/pfly-cli/internal/output"
+)
+
+type statusReport struct {
+	Git           statusGit                      `json:"git"`
+	Auth          statusAuth                     `json:"auth"`
+	LocalPreview  *misex.LocalPreviewStatus      `json:"local_preview"`
+	SharedPreview *misex.RemoteEnvironmentStatus `json:"shared_preview"`
+	LiveWebsite   *misex.RemoteEnvironmentStatus `json:"live_website"`
+	Partial       bool                           `json:"partial"`
+	Warnings      []statusWarning                `json:"warnings"`
+}
+
+type statusGit struct {
+	Branch         *string `json:"branch"`
+	Revision       string  `json:"revision"`
+	Dirty          bool    `json:"dirty"`
+	UpstreamExists bool    `json:"upstream_exists"`
+	ComparisonRef  *string `json:"comparison_ref"`
+	Ahead          *int    `json:"ahead"`
+	Behind         *int    `json:"behind"`
+}
+
+type statusAuth struct {
+	Scope     string    `json:"scope"`
+	UpdatedAt time.Time `json:"updated_at,omitzero"`
+}
+
+type statusWarning struct {
+	Section string `json:"section"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+func (r *statusReport) warn(section, code, message string) {
+	r.Partial = true
+	r.Warnings = append(r.Warnings, statusWarning{section, code, message})
+}
+
+func newStatusCommand(app *App) *cobra.Command {
+	var dir string
+	var timeout time.Duration
+	cmd := &cobra.Command{
+		Use:   "status",
+		Short: "Check saved work, previews and the Live Website",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if timeout <= 0 {
+				return NewError("invalid_timeout", "Timeout must be greater than zero.")
+			}
+			start, err := app.resolveDir(dir)
+			if err != nil {
+				return WrapError("workspace_error", "Could not determine the website folder.", err)
+			}
+			report, err := app.inspectStatus(cmd.Context(), start, timeout)
+			if err != nil {
+				return err
+			}
+			if app.Printer.IsJSON() {
+				return app.Printer.SuccessJSON("status", report)
+			}
+			report.print(app.Printer)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&dir, "dir", "", "Path inside your website workspace")
+	cmd.Flags().DurationVar(&timeout, "timeout", misex.DefaultTaskTimeout, "Maximum time for each status check")
+	return cmd
+}
+
+func (a *App) inspectStatus(ctx context.Context, start string, timeout time.Duration) (*statusReport, error) {
+	bs := a.newBootstrapper()
+	tools := bs.ExistingTools(ctx)
+	if tools.GitPath == "" {
+		return nil, NewError("git_missing", "The tool needed to inspect saved revisions is missing. Run pfly open to prepare the workspace.")
+	}
+	// Apply to Git shims as well as mise run. Keep the hosting task online
+	// while disabling mise downloads, automatic installs and prompts.
+	env := execx.MergeEnv(bs.EffectiveEnv(),
+		"GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1", "GIT_OPTIONAL_LOCKS=0", "R2WARE_GIT_NO_BROWSER=1",
+		"MISE_YES=false", "MISE_OFFLINE=true", "MISE_AUTO_INSTALL=false", "MISE_TASK_RUN_AUTO_INSTALL=false",
+		"MISE_EXEC_AUTO_INSTALL=false", "MISE_NOT_FOUND_AUTO_INSTALL=false")
+	g := gitx.New(gitx.Options{Runner: a.Runner, Printer: a.Printer, GitPath: tools.GitPath, Env: env})
+	root, err := g.RepoRoot(ctx, start)
+	if err != nil {
+		return nil, WrapError(gitx.CodeNotGitRepo, "This folder is not a website workspace.", err)
+	}
+	s, err := g.Snapshot(ctx, root)
+	if err != nil {
+		return nil, translateError(err, gitx.CodeGitCommand, "Could not inspect saved website revisions.")
+	}
+
+	r := &statusReport{
+		Git: statusGit{
+			Revision: s.Revision, Dirty: s.Dirty, UpstreamExists: s.UpstreamExists,
+			Ahead: s.Ahead, Behind: s.Behind,
+		},
+		Auth:     statusAuth{Scope: auth.ScopeUnknown},
+		Warnings: []statusWarning{},
+	}
+	if s.Branch != "" {
+		r.Git.Branch = &s.Branch
+	}
+	if s.ComparisonRef != "" {
+		r.Git.ComparisonRef = &s.ComparisonRef
+	}
+	if s.Ahead == nil {
+		r.warn("git", "comparison_unavailable", "There is no known online revision to compare with your local work.")
+	}
+	r.readAccount(s.Origin, env)
+	if tools.MisePath == "" {
+		r.warn("local_preview", "mise_missing", "The tool needed to check Local Preview is missing.")
+		r.warn("remote", "mise_missing", "The tool needed to check the hosted website is missing.")
+		return r, nil
+	}
+	m := misex.New(misex.Options{Runner: a.Runner, Printer: a.Printer, MisePath: tools.MisePath, Env: env})
+	if err := m.CheckStatusTrust(ctx, root, timeout); err != nil {
+		code, reason := misex.CodeMiseTrustFailed, "The website configuration could not be verified as trusted."
+		if errors.Is(err, misex.ErrMissingMiseTOML) {
+			code, reason = misex.CodeMissingMiseTOML, "The website configuration is missing."
+		}
+		r.warn("local_preview", code, reason+" Local Preview status is unavailable.")
+		r.warn("remote", code, reason+" Hosted website status is unavailable.")
+		return r, nil
+	}
+	r.inspectTasks(ctx, m, root, timeout)
+	return r, nil
+}
+
+func (r *statusReport) readAccount(origin string, env []string) {
+	// NormalizeOrigin defaults empty input to the public service. Local and
+	// SSH repositories have no corresponding account origin either.
+	if origin == "" {
+		return
+	}
+	home, _ := execx.EnvValue(env, "HOME")
+	state, _ := execx.EnvValue(env, "XDG_STATE_HOME")
+	path, err := auth.StorePath(home, state)
+	if err != nil {
+		r.warn("auth", "auth_unavailable", "Could not locate saved account information.")
+		return
+	}
+	acct, found, err := auth.NewStore(path).Get(origin)
+	if err != nil && !errors.Is(err, auth.ErrInvalidOrigin) {
+		r.warn("auth", "auth_unavailable", "Could not read the last known sign-in scope.")
+	}
+	if found {
+		r.Auth.UpdatedAt = acct.UpdatedAt
+		if acct.Scope == auth.ScopePreview || acct.Scope == auth.ScopePublish {
+			r.Auth.Scope = acct.Scope
+		}
+	}
+}
+
+func (r *statusReport) inspectTasks(ctx context.Context, m *misex.Client, root string, timeout time.Duration) {
+	local, err := m.RunLocalStatus(ctx, root, timeout)
+	if err != nil {
+		r.taskFailure("local_preview", "Local Preview", err)
+	} else {
+		r.LocalPreview = &local
+	}
+
+	remote, err := m.RunRemoteStatus(ctx, root, timeout)
+	if err != nil {
+		r.taskFailure("remote", "Shared Preview and Live Website", err)
+		return
+	}
+	for _, message := range remote.Warnings {
+		r.warn("remote", "remote_warning", message)
+	}
+	r.SharedPreview, r.LiveWebsite = remote.SharedPreview, remote.LiveWebsite
+	if r.SharedPreview != nil {
+		r.checkDeployment("shared_preview", "Shared Preview", r.SharedPreview)
+	}
+	if r.LiveWebsite != nil || len(remote.Warnings) == 0 {
+		r.checkDeployment("live_website", "Live Website", r.LiveWebsite)
+	}
+}
+
+func (r *statusReport) taskFailure(section, name string, err error) {
+	if errors.Is(err, context.DeadlineExceeded) {
+		r.warn(section, "status_timeout", name+" status check timed out.")
+		return
+	}
+	r.warn(section, misex.CodeStatusFailed, "Could not check "+name+" status.")
+}
+
+func (r *statusReport) checkDeployment(section, name string, target *misex.RemoteEnvironmentStatus) {
+	if target.Degraded() {
+		if target != nil {
+			target.Deployed = nil
+		}
+		r.warn(section, "deployment_unknown", "Could not verify the deployment of "+name+".")
+	}
+}
+
+func (r *statusReport) print(p *output.Printer) {
+	if r.Git.Branch == nil {
+		p.Line("Working version: viewing a revision directly")
+	} else {
+		p.Linef("Working version: %s", *r.Git.Branch)
+	}
+	p.Linef("Saved revision: %s", firstNonEmpty(r.Git.Revision, "none"))
+	if r.Git.Dirty {
+		p.Line("You have unsaved local changes.")
+	} else {
+		p.Line("No unsaved local changes.")
+	}
+	if r.Git.Ahead != nil {
+		if !r.Git.UpstreamExists && r.Git.Branch != nil {
+			p.Line("No online copy of this working version is known.")
+		}
+		p.Linef("Compared with the last known %s: %d ahead, %d behind.", *r.Git.ComparisonRef, *r.Git.Ahead, *r.Git.Behind)
+	}
+	p.Linef("Last known sign-in scope: %s", r.Auth.Scope)
+	local := "unavailable"
+	if s := r.LocalPreview; s != nil {
+		local = "stopped"
+		if s.Running {
+			local = firstNonEmpty(s.URL, "running")
+		}
+	}
+	p.Linef("Local Preview: %s", local)
+	p.Linef("Shared Preview: %s", hostedStatus(r.SharedPreview))
+	p.Linef("Live Website: %s", hostedStatus(r.LiveWebsite))
+	for _, w := range r.Warnings {
+		if w.Code == "remote_warning" {
+			p.Notice(w.Message)
+		} else {
+			p.Notice("Warning: " + w.Message)
+		}
+	}
+}
+
+func hostedStatus(s *misex.RemoteEnvironmentStatus) string {
+	if s == nil {
+		return "unavailable"
+	}
+	status := "deployment unknown"
+	if s.Deployed != nil {
+		status = "not deployed"
+		if *s.Deployed {
+			status = "deployed"
+		}
+	}
+	return strings.TrimSpace(fmt.Sprintf("%s (%s) %s", firstNonEmpty(s.Branch, "version unknown"), status, s.URL))
+}

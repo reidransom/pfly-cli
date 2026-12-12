@@ -280,10 +280,12 @@ func (c *Client) RunLocalStatus(ctx context.Context, repoRoot string, timeout ti
 
 	c.verbosef("running mise %s task in %s", TaskLocalStatus, cleanRoot)
 	res, err := c.execMise(runCtx, cleanRoot, "run", "--quiet", "--output", "interleave", TaskLocalStatus)
+	token, _ := execx.EnvValue(c.env, "DASH_API_TOKEN")
+	res.Stderr = output.RedactWithSecrets(res.Stderr, token, os.Getenv("DASH_API_TOKEN"))
 	if err != nil {
 		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 			reason := fmt.Sprintf("%s task timed out after %s", TaskLocalStatus, timeout)
-			return LocalPreviewStatus{}, wrapError(CodeStatusFailed, ErrStatusFailed, runCtx.Err(),
+			return LocalPreviewStatus{}, newError(CodeStatusFailed, errors.Join(ErrStatusFailed, runCtx.Err()),
 				"Could not inspect Local Preview status.",
 				formatTaskFailureDetail(reason, res))
 		}
@@ -341,7 +343,7 @@ func (c *Client) RunRemoteStatus(ctx context.Context, repoRoot string, timeout t
 	if err != nil {
 		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 			reason := fmt.Sprintf("%s task timed out after %s", TaskRemoteStatus, timeout)
-			return RemoteStatusResult{}, wrapError(CodeStatusFailed, ErrStatusFailed, runCtx.Err(),
+			return RemoteStatusResult{}, newError(CodeStatusFailed, errors.Join(ErrStatusFailed, runCtx.Err()),
 				"Could not inspect remote website status.",
 				formatTaskFailureDetail(reason, res))
 		}

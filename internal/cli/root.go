@@ -190,6 +190,7 @@ func NewRootCommand(app *App) *cobra.Command {
 		newLogoutCommand(app),
 		newOpenCommand(app),
 		newPreviewCommand(app),
+		newStatusCommand(app),
 		newDoctorCommand(app),
 	)
 
