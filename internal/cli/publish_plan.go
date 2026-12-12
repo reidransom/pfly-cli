@@ -1,0 +1,181 @@
+package cli
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"strings"
+
+	"github.com/reidransom/pfly-cli/internal/bootstrap"
+	"github.com/reidransom/pfly-cli/internal/execx"
+	"github.com/reidransom/pfly-cli/internal/gitx"
+	"github.com/reidransom/pfly-cli/internal/misex"
+	"github.com/reidransom/pfly-cli/internal/output"
+)
+
+type publishPlan struct {
+	PlanID       string `json:"plan_id"`
+	SourceBranch string `json:"source_branch"`
+	Revision     string `json:"revision"`
+	Subject      string `json:"subject"`
+	BaseRevision string `json:"base_revision"`
+	TargetBranch string `json:"target_branch"`
+	TargetURL    string `json:"target_url"`
+
+	source gitx.Snapshot // Original checkout and local main for safe application and recovery.
+}
+
+func (p *publishPlan) digest() string {
+	data, _ := json.Marshal([]string{
+		"pfly-publish-v1", p.source.Origin, p.SourceBranch, p.Revision, p.TargetBranch, p.BaseRevision, p.TargetURL,
+	})
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func approvalStale() error {
+	return NewError("approval_stale", "The confirmation does not match the current publication plan. Review the plan again.")
+}
+
+// reviewPublish and revalidatePublish run under the same writer lock as application.
+// Confirmation identifies the desired action. Hosting permission is checked separately.
+func (a *App) reviewPublish(ctx context.Context, w *lockedWorkspace, r *deploymentReport, confirm *string) (*publishPlan, error) {
+	p, err := w.planPublish(ctx, r, nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := a.confirmPublish(ctx, p, confirm); err != nil {
+		r.Plan = p
+		return nil, err
+	}
+	return p, nil
+}
+
+// Recompute the plan immediately before switching, including after any browser approval.
+func (w *lockedWorkspace) revalidatePublish(ctx context.Context, approved *publishPlan) error {
+	_, err := w.planPublish(ctx, &deploymentReport{}, approved)
+	return err
+}
+
+func (w *lockedWorkspace) planPublish(ctx context.Context, r *deploymentReport, approved *publishPlan) (*publishPlan, error) {
+	s, err := w.git.Snapshot(ctx, w.root)
+	r.Branch, r.WorkspaceBranch, r.Revision = gitx.DefaultLiveBranch, s.Branch, s.Revision
+	if err != nil {
+		return nil, err
+	}
+	if approved != nil && !approved.sameCheckout(s) {
+		return nil, approvalStale()
+	}
+	if err := s.RequireWorkingBranch(true); err != nil {
+		return nil, err
+	}
+	if err := w.git.CheckMainAvailable(ctx, w.root); err != nil {
+		return nil, err
+	}
+	if err := w.git.CheckPushDestination(ctx, w.root); err != nil {
+		return nil, err
+	}
+	heads, err := w.git.Fetch(ctx, w.root, gitx.DefaultLiveBranch)
+	if err != nil {
+		return nil, err
+	}
+	if approved != nil && approved.BaseRevision != heads.Main {
+		return nil, approvalStale()
+	}
+	if s.LocalMain != "" && s.LocalMain != heads.Main {
+		behind, err := w.git.IsAncestor(ctx, w.root, s.LocalMain, heads.Main)
+		if err != nil {
+			return nil, err
+		}
+		if !behind {
+			return nil, NewError("local_main_diverged", "The local live version has unpublished changes. Ask the developer to review them before publishing.")
+		}
+	}
+	contained, err := w.git.IsAncestor(ctx, w.root, heads.Main, s.Revision)
+	if err != nil {
+		return nil, err
+	}
+	if !contained {
+		r.Recovery = "Run pfly sync and review your working version before publishing."
+		return nil, NewError(gitx.CodeSyncRequired, "Your working version is missing changes from the Live Website.")
+	}
+	subject, err := w.git.CommitSubject(ctx, w.root, s.Revision)
+	if err != nil {
+		return nil, err
+	}
+	if approved == nil {
+		if err := w.prepareDeploy(ctx); err != nil {
+			return nil, err
+		}
+	}
+	status, err := w.mise.RunRemoteStatus(ctx, w.root, misex.DefaultTaskTimeout)
+	target := liveTarget(status)
+	token, _ := execx.EnvValue(w.env, "DASH_API_TOKEN")
+	if err != nil || target == "" || output.RedactWithSecrets(target, token) != target {
+		// Do not repeat raw status output, which could include credentials.
+		return nil, WrapError("live_target_unavailable", "Could not verify the Live Website address. Check pfly status before publishing.", err)
+	}
+
+	p := &publishPlan{
+		SourceBranch: s.Branch, Revision: s.Revision, Subject: output.RedactWithSecrets(subject, token),
+		BaseRevision: heads.Main, TargetBranch: gitx.DefaultLiveBranch, TargetURL: target, source: s,
+	}
+	p.PlanID = p.digest()
+	if approved != nil && approved.PlanID != p.PlanID {
+		return nil, approvalStale()
+	}
+
+	// A status task or another client may have changed the checkout or live tip.
+	base, exists, err := w.git.RemoteHead(ctx, w.root, p.TargetBranch)
+	if err != nil {
+		return nil, err
+	}
+	current, err := w.git.Snapshot(ctx, w.root)
+	if err != nil {
+		return nil, err
+	}
+	r.WorkspaceBranch = current.Branch
+	if !exists || base != p.BaseRevision || !p.sameCheckout(current) {
+		return nil, approvalStale()
+	}
+	if err := current.RequireWorkingBranch(true); err != nil {
+		return nil, err
+	}
+	p.source = current
+	return p, ctx.Err()
+}
+
+func (p *publishPlan) sameCheckout(s gitx.Snapshot) bool {
+	return s.Origin == p.source.Origin && s.LocalMain == p.source.LocalMain &&
+		s.Branch == p.SourceBranch && s.Revision == p.Revision
+}
+
+func liveTarget(status misex.RemoteStatusResult) string {
+	live := status.LiveWebsite
+	if len(status.Warnings) != 0 || live.Degraded() || live.Branch != gitx.DefaultLiveBranch || strings.EqualFold(live.State, "disabled") {
+		return ""
+	}
+	target := canonicalLiveURL(live.URL)
+	if preview := status.SharedPreview; preview != nil && (preview.Branch == live.Branch || canonicalLiveURL(preview.URL) == target) {
+		return ""
+	}
+	return target
+}
+
+// Preserve path semantics, including escaped separators. Credentials, queries
+// and fragments have no place in a public deployment destination.
+func canonicalLiveURL(raw string) string {
+	u, err := misex.ValidateHTTPURL(raw)
+	if err != nil || u.User != nil || strings.ContainsAny(raw, "?#") {
+		return ""
+	}
+	origin, err := bootstrap.NormalizeOrigin(raw)
+	if err != nil {
+		return ""
+	}
+	if u.Path == "/" {
+		return origin
+	}
+	return origin + u.EscapedPath()
+}

@@ -19,7 +19,7 @@ type deploymentReport struct {
 	URL                string              `json:"url,omitempty"`
 	LiveWebsiteChanged *bool               `json:"live_website_changed"`
 	Recovery           string              `json:"recovery,omitempty"`
-	Plan               any                 `json:"plan,omitempty"`
+	Plan               *publishPlan        `json:"plan,omitempty"`
 	Error              *output.ErrorDetail `json:"error,omitempty"`
 }
 

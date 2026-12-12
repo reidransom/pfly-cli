@@ -166,3 +166,12 @@ func (s Snapshot) requireWritable(clean bool) error {
 func defaultMismatch() error {
 	return newError(CodeDefaultBranchMismatch, ErrDefaultBranchMismatch, "The default branch must be main. Ask the developer to check origin.", "")
 }
+
+// CommitSubject reads the first line of the reviewed revision, independent of HEAD.
+func (c *Client) CommitSubject(ctx context.Context, dir, revision string) (string, error) {
+	if !validOID(revision) {
+		return "", newError(CodeGitCommand, ErrGitCommand, "Cannot determine the revision to review.", "")
+	}
+	res, err := c.runGit(ctx, dir, "log", "-1", "--no-show-signature", "--format=%s", revision, "--")
+	return strings.TrimSuffix(res.Stdout, "\n"), err
+}
