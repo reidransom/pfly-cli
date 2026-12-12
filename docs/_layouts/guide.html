@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{ page.title | escape }} · {{ site.title }}</title>
+    <meta name="description" content="{{ page.description | escape }}">
+    <link rel="icon" href="assets/paper-dragon-icon.png">
+    <link rel="stylesheet" href="assets/guide.css">
+    <script defer src="assets/guide.js"></script>
+  </head>
+  <body id="top">
+    <a class="skip" href="#guide">Skip to guide</a>
+    <header>
+      <div class="wrap bar">
+        <a class="brand" href="#top">
+          <img src="assets/paper-dragon-icon.png" width="46" height="46" alt="">
+          pFly <span>Docs</span>
+        </a>
+        <nav aria-label="Reference">
+          <a href="#environments">Environments</a>
+          <a href="#ai-agents">AI agents</a>
+          <a href="#developer-setup">Developer setup</a>
+        </nav>
+      </div>
+    </header>
+    <main>
+      <div class="wrap intro">
+        <div>
+          <h1>{{ page.title | escape }}</h1>
+          <p>{{ page.description | escape }}</p>
+        </div>
+        <img src="assets/paper-dragon-docs.png" width="1536" height="1024" alt="">
+      </div>
+      <div class="wrap reading">
+        <nav aria-label="On this page" class="contents">
+          <strong>On this page</strong>
+          <a href="#open-your-website">Open your website</a>
+          <a href="#edit-and-preview">Edit and preview</a>
+          <a href="#share-a-preview">Share a preview</a>
+          <a href="#sync-with-another-editor">Sync with another editor</a>
+          <a href="#check-status">Check status</a>
+          <a href="#publish-your-website">Publish your website</a>
+          <a href="#environments">Environments</a>
+          <a href="#ai-agents">AI agents</a>
+          <a href="#developer-setup">Developer setup</a>
+        </nav>
+        <article id="guide">
+          {{ content | replace: '<th>', '<th scope="col">' }}
+        </article>
+      </div>
+    </main>
+    <footer class="wrap"><a href="#top">Back to top ↑</a></footer>
+  </body>
+</html>
