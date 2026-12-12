@@ -208,13 +208,22 @@ func (c *Client) CloneOrReuse(ctx context.Context, repoURL, targetDir string) (C
 //   - Otherwise validates the target branch (default "preview") and switches to it only when
 //     the worktree is clean (failing safely with ErrDirtyWorktree / dirty_worktree if dirty):
 //     1. If local target exists: checks it out, and fast-forwards via `merge --ff-only <default>`
-//        ONLY if local target is strictly an ancestor of the default branch (no diverged commits).
+//     ONLY if local target is strictly an ancestor of the default branch (no diverged commits).
 //     2. Else if origin/<target> exists: creates local target tracking origin/<target>.
 //     3. Else: creates local target branched from the default branch (e.g. main).
 func (c *Client) EnsureWorkingBranch(ctx context.Context, repoDir, requestedBranch string) (BranchResult, error) {
 	current, err := c.CurrentBranch(ctx, repoDir)
 	if err != nil {
 		return BranchResult{}, err
+	}
+
+	res, err := c.execGit(ctx, repoDir, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+	if err != nil {
+		if res.ExitCode == 1 {
+			return BranchResult{}, newError(CodeUnbornHead, ErrUnbornHead,
+				"Workspace has no checked-out commit.", "Ask the developer to push the website and root mise.toml to main on origin and verify the default branch.")
+		}
+		return BranchResult{}, classifyGitError("inspect current revision", res, err)
 	}
 
 	defaultBranch, err := c.DefaultBranch(ctx, repoDir)
@@ -370,12 +379,11 @@ func (c *Client) OriginURL(ctx context.Context, repoDir string) (string, error) 
 	res, err := c.execGit(ctx, repoDir, "remote", "get-url", "origin")
 	if err != nil {
 		lower := strings.ToLower(res.Stderr)
-		if strings.Contains(lower, "no such remote") {
+		if res.ExitCode == 2 || strings.Contains(lower, "no such remote") {
 			return "", newError(CodeNoOrigin, ErrNoOrigin,
-				fmt.Sprintf("repository at %s has no origin remote", repoDir),
-				strings.TrimSpace(res.Stderr))
+				fmt.Sprintf("repository at %s has no origin remote", repoDir), "")
 		}
-		return "", classifyGitError("read git origin URL", res, err)
+		return "", newError(CodeGitCommand, ErrGitCommand, "Cannot read the origin URL.", "")
 	}
 	return strings.TrimSpace(res.Stdout), nil
 }
@@ -403,7 +411,7 @@ func (c *Client) CurrentBranch(ctx context.Context, repoDir string) (string, err
 // DefaultBranch returns the repository's default/live branch name by checking
 // refs/remotes/origin/HEAD and falling back to "main".
 func (c *Client) DefaultBranch(ctx context.Context, repoDir string) (string, error) {
-	res, err := c.execGit(ctx, repoDir, "symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD")
+	res, err := c.execGit(ctx, repoDir, "symbolic-ref", "-q", "refs/remotes/origin/HEAD")
 	if err != nil {
 		if res.ExitCode == 1 {
 			return DefaultLiveBranch, nil
@@ -411,7 +419,7 @@ func (c *Client) DefaultBranch(ctx context.Context, repoDir string) (string, err
 		return "", classifyGitError("determine default git branch", res, err)
 	}
 	ref := strings.TrimSpace(res.Stdout)
-	branch := strings.TrimPrefix(ref, "origin/")
+	branch := strings.TrimPrefix(ref, "refs/remotes/origin/")
 	if branch == "" {
 		return DefaultLiveBranch, nil
 	}
@@ -463,7 +471,7 @@ func (c *Client) fastForwardIfStrictAncestor(ctx context.Context, repoDir, targe
 		return false, nil
 	}
 
-	isAncestor, err := c.isAncestor(ctx, repoDir, "refs/heads/"+target, defaultRef)
+	isAncestor, err := c.IsAncestor(ctx, repoDir, "refs/heads/"+target, defaultRef)
 	if err != nil {
 		return false, err
 	}
@@ -506,7 +514,8 @@ func (c *Client) revParse(ctx context.Context, repoDir, ref string) (string, err
 	return strings.TrimSpace(res.Stdout), nil
 }
 
-func (c *Client) isAncestor(ctx context.Context, repoDir, ancestorRef, descendantRef string) (bool, error) {
+// IsAncestor reports whether the first revision is contained in the second.
+func (c *Client) IsAncestor(ctx context.Context, repoDir, ancestorRef, descendantRef string) (bool, error) {
 	res, err := c.execGit(ctx, repoDir, "merge-base", "--is-ancestor", ancestorRef, descendantRef)
 	if err != nil {
 		if res.ExitCode == 1 {

@@ -1,0 +1,4 @@
+title: pFly Docs
+baseurl: ""
+exclude:
+  - _site

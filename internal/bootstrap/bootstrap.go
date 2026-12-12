@@ -163,6 +163,14 @@ func (b *Bootstrapper) EffectiveEnv() []string {
 	return out
 }
 
+// ExistingTools resolves each tool independently without installing anything
+// or invoking a Git shim in the caller's workspace. Missing paths are empty.
+func (b *Bootstrapper) ExistingTools(ctx context.Context) BaseTools {
+	gitPath, _ := b.findExistingGit(ctx, false)
+	misePath, _ := b.lookPath("mise")
+	return BaseTools{GitPath: gitPath, MisePath: misePath, EffectivePath: b.effectivePth}
+}
+
 // EnsureBaseTools ensures functional mise and git executables are available on effective PATH.
 func (b *Bootstrapper) EnsureBaseTools(ctx context.Context) (BaseTools, error) {
 	misePath, miseInstalled, err := b.ensureMise(ctx)

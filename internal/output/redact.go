@@ -9,7 +9,9 @@ import (
 const RedactedPlaceholder = "[REDACTED]"
 
 var (
-	reAuthBearer       = regexp.MustCompile(`(?i)(authorization["']?\s*:\s*["']?bearer\s+)([^\s"'\r\n]+)`)
+	reURLCredentials   = regexp.MustCompile(`(?i)(https?://)[^/\s?#@]+@`)
+	reURLSecret        = regexp.MustCompile(`(?i)([?&](?:access_token|refresh_token|token|api_key|device_code|client_secret|secret|signature)=)[^&\s"']+`)
+	reAuthHeader       = regexp.MustCompile(`(?i)(authorization["']?\s*:\s*["']?(?:bearer|basic)\s+)([^\s"'\r\n]+)`)
 	rePasswordLine     = regexp.MustCompile(`(?im)^([ \t]*password=)([^\r\n]*)`)
 	rePasswordDoubleQ  = regexp.MustCompile(`(?i)\b(password\s*=\s*")([^"\r\n]*)(")`)
 	rePasswordSingleQ  = regexp.MustCompile(`(?i)\b(password\s*=\s*')([^'\r\n]*)(')`)
@@ -34,7 +36,9 @@ func RedactWithSecrets(s string, secrets ...string) string {
 	}
 
 	out := s
-	out = reAuthBearer.ReplaceAllString(out, "${1}"+RedactedPlaceholder)
+	out = reURLCredentials.ReplaceAllString(out, "${1}"+RedactedPlaceholder+"@")
+	out = reURLSecret.ReplaceAllString(out, "${1}"+RedactedPlaceholder)
+	out = reAuthHeader.ReplaceAllString(out, "${1}"+RedactedPlaceholder)
 	out = rePasswordLine.ReplaceAllString(out, "${1}"+RedactedPlaceholder)
 	out = rePasswordDoubleQ.ReplaceAllString(out, "${1}"+RedactedPlaceholder+"${3}")
 	out = rePasswordSingleQ.ReplaceAllString(out, "${1}"+RedactedPlaceholder+"${3}")

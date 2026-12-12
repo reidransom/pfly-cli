@@ -18,6 +18,10 @@ import (
 // DefaultTaskTimeout is the default timeout for mise preview/status tasks.
 const DefaultTaskTimeout = 30 * time.Second
 
+// Mise launches tasks in separate process groups. Let it forward SIGTERM
+// to those groups before forcibly stopping the launcher on cancellation.
+const miseCancelGrace = time.Second
+
 // Options configures a misex Client with injectable command runner, printer, and environment.
 type Options struct {
 	Runner   execx.Runner
@@ -58,15 +62,29 @@ type LocalPreviewStatus struct {
 type RemoteEnvironmentStatus struct {
 	Branch     string `json:"branch,omitempty"`
 	URL        string `json:"url,omitempty"`
-	Deployed   bool   `json:"deployed"`
+	Deployed   *bool  `json:"deployed"`
 	State      string `json:"state,omitempty"`
 	DeployedAt string `json:"deployed_at,omitempty"`
 }
 
+// Degraded reports when inspection cannot establish deployment status, even
+// if the provider included a fallback deployed:false.
+func (s *RemoteEnvironmentStatus) Degraded() bool {
+	if s == nil || s.Deployed == nil {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(s.State)) {
+	case "degraded", "unavailable", "error", "unknown", "inspection_failed":
+		return true
+	}
+	return false
+}
+
 // RemoteStatusResult is the JSON contract emitted on stdout by `mise run remote-status`.
 type RemoteStatusResult struct {
-	SharedPreview *RemoteEnvironmentStatus `json:"shared_preview,omitempty"`
-	LiveWebsite   *RemoteEnvironmentStatus `json:"live_website,omitempty"`
+	SharedPreview *RemoteEnvironmentStatus `json:"shared_preview"`
+	LiveWebsite   *RemoteEnvironmentStatus `json:"live_website"`
+	Warnings      []string                 `json:"-"`
 }
 
 // New constructs a Client with defaults for any omitted Options fields.
@@ -111,7 +129,7 @@ func (c *Client) CheckRootMiseTOML(repoRoot string) (string, error) {
 	cleanRoot := filepath.Clean(trimmed)
 	miseTOML := filepath.Join(cleanRoot, "mise.toml")
 
-	info, err := os.Stat(miseTOML)
+	info, err := os.Lstat(miseTOML)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return "", newError(CodeMissingMiseTOML, ErrMissingMiseTOML,
@@ -174,8 +192,12 @@ func (c *Client) PrepareWorkspace(ctx context.Context, repoRoot string) error {
 	return nil
 }
 
-// ListTasks runs `mise tasks --json` in repoRoot and returns the declared task names.
-func (c *Client) ListTasks(ctx context.Context, repoRoot string) ([]string, error) {
+type taskEntry struct {
+	Name   string `json:"name"`
+	Source string `json:"source"`
+}
+
+func (c *Client) taskEntries(ctx context.Context, repoRoot string) ([]taskEntry, error) {
 	cleanRoot := filepath.Clean(strings.TrimSpace(repoRoot))
 	c.verbosef("listing mise tasks in %s", cleanRoot)
 
@@ -186,19 +208,36 @@ func (c *Client) ListTasks(ctx context.Context, repoRoot string) ([]string, erro
 			commandDetail(res))
 	}
 
-	c.logVerboseOutput("mise tasks", res)
-
-	type taskEntry struct {
-		Name string `json:"name"`
-	}
-
+	// The task listing contains full scripts. Keep it out of diagnostics.
 	var entries []taskEntry
 	if err := decodeStrictJSONArray(res.Stdout, &entries); err != nil {
 		return nil, wrapError(CodeMiseTasksFailed, ErrMiseTasksFailed, err,
 			"Could not parse project tasks.",
-			formatTaskFailureDetail(err.Error(), res))
+			err.Error())
 	}
+	return entries, nil
+}
 
+// CheckDeployTask rejects a deploy task inherited from a parent or global config.
+func (c *Client) CheckDeployTask(ctx context.Context, repoRoot string) error {
+	entries, err := c.taskEntries(ctx, repoRoot)
+	if err != nil {
+		return err
+	}
+	for _, task := range entries {
+		if task.Name == TaskDeploy && task.Source == filepath.Join(repoRoot, "mise.toml") {
+			return nil
+		}
+	}
+	return newError(CodeMiseTasksFailed, ErrMiseTasksFailed, "Ask the developer to add a deployment task to the website configuration.", "")
+}
+
+// ListTasks runs `mise tasks --json` in repoRoot and returns the declared task names.
+func (c *Client) ListTasks(ctx context.Context, repoRoot string) ([]string, error) {
+	entries, err := c.taskEntries(ctx, repoRoot)
+	if err != nil {
+		return nil, err
+	}
 	seen := make(map[string]struct{}, len(entries))
 	names := make([]string, 0, len(entries))
 	for _, entry := range entries {
@@ -266,10 +305,12 @@ func (c *Client) RunLocalStatus(ctx context.Context, repoRoot string, timeout ti
 
 	c.verbosef("running mise %s task in %s", TaskLocalStatus, cleanRoot)
 	res, err := c.execMise(runCtx, cleanRoot, "run", "--quiet", "--output", "interleave", TaskLocalStatus)
+	token, _ := execx.EnvValue(c.env, "DASH_API_TOKEN")
+	res.Stderr = output.RedactWithSecrets(res.Stderr, token, os.Getenv("DASH_API_TOKEN"))
 	if err != nil {
 		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 			reason := fmt.Sprintf("%s task timed out after %s", TaskLocalStatus, timeout)
-			return LocalPreviewStatus{}, wrapError(CodeStatusFailed, ErrStatusFailed, runCtx.Err(),
+			return LocalPreviewStatus{}, newError(CodeStatusFailed, errors.Join(ErrStatusFailed, runCtx.Err()),
 				"Could not inspect Local Preview status.",
 				formatTaskFailureDetail(reason, res))
 		}
@@ -322,20 +363,18 @@ func (c *Client) RunRemoteStatus(ctx context.Context, repoRoot string, timeout t
 
 	c.verbosef("running mise %s task in %s", TaskRemoteStatus, cleanRoot)
 	res, err := c.execMise(runCtx, cleanRoot, "run", "--quiet", "--output", "interleave", TaskRemoteStatus)
+	token, _ := execx.EnvValue(c.env, "DASH_API_TOKEN")
+	res.Stderr = output.RedactWithSecrets(res.Stderr, token, os.Getenv("DASH_API_TOKEN"))
 	if err != nil {
 		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 			reason := fmt.Sprintf("%s task timed out after %s", TaskRemoteStatus, timeout)
-			return RemoteStatusResult{}, wrapError(CodeStatusFailed, ErrStatusFailed, runCtx.Err(),
+			return RemoteStatusResult{}, newError(CodeStatusFailed, errors.Join(ErrStatusFailed, runCtx.Err()),
 				"Could not inspect remote website status.",
 				formatTaskFailureDetail(reason, res))
 		}
 		return RemoteStatusResult{}, wrapError(CodeStatusFailed, ErrStatusFailed, err,
 			"Could not inspect remote website status.",
 			commandDetail(res))
-	}
-
-	if stderr := strings.TrimSpace(res.Stderr); stderr != "" {
-		c.verbosef("mise %s stderr: %s", TaskRemoteStatus, stderr)
 	}
 
 	var rawMap map[string]json.RawMessage
@@ -375,6 +414,14 @@ func (c *Client) RunRemoteStatus(ctx context.Context, repoRoot string, timeout t
 		}
 	}
 
+	for line := range strings.SplitSeq(res.Stderr, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.Contains(strings.ToLower(line), "warning:") {
+			result.Warnings = append(result.Warnings, line)
+		} else if line != "" {
+			c.verbosef("mise %s stderr: %s", TaskRemoteStatus, line)
+		}
+	}
 	return result, nil
 }
 
@@ -383,10 +430,11 @@ func (c *Client) execMise(ctx context.Context, dir string, args ...string) (exec
 		ctx = context.Background()
 	}
 	return c.runner.Run(ctx, execx.Spec{
-		Name: c.misePath,
-		Args: args,
-		Dir:  dir,
-		Env:  c.env,
+		Name:        c.misePath,
+		Args:        args,
+		Dir:         dir,
+		Env:         c.env,
+		CancelGrace: miseCancelGrace,
 	})
 }
 

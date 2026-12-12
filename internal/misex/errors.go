@@ -10,24 +10,28 @@ import (
 
 // Structured error codes returned by internal/misex operations.
 const (
-	CodeMissingMiseTOML = "missing_mise_toml"
-	CodeMiseTrustFailed = "mise_trust_failed"
-	CodeMiseInstall     = "mise_install_failed"
-	CodeMiseTasksFailed = "mise_tasks_failed"
-	CodePreviewFailed   = "preview_failed"
-	CodeStatusFailed    = "status_failed"
-	CodeMiseCommand     = "mise_command_failed"
+	CodeMissingMiseTOML  = "missing_mise_toml"
+	CodeMiseTrustFailed  = "mise_trust_failed"
+	CodeMiseInstall      = "mise_install_failed"
+	CodeMiseTasksFailed  = "mise_tasks_failed"
+	CodeDeployFailed     = "deploy_failed"
+	CodeDeployUnverified = "deploy_unverified"
+	CodePreviewFailed    = "preview_failed"
+	CodeStatusFailed     = "status_failed"
+	CodeMiseCommand      = "mise_command_failed"
 )
 
 // Sentinel errors for programmatic matching with errors.Is.
 var (
-	ErrMissingMiseTOML = errors.New("root mise.toml not found")
-	ErrMiseTrustFailed = errors.New("mise trust failed")
-	ErrMiseInstall     = errors.New("mise install failed")
-	ErrMiseTasksFailed = errors.New("mise tasks failed")
-	ErrPreviewFailed   = errors.New("preview task failed")
-	ErrStatusFailed    = errors.New("status task failed")
-	ErrMiseCommand     = errors.New("mise command failed")
+	ErrMissingMiseTOML  = errors.New("root mise.toml not found")
+	ErrMiseTrustFailed  = errors.New("mise trust failed")
+	ErrMiseInstall      = errors.New("mise install failed")
+	ErrMiseTasksFailed  = errors.New("mise tasks failed")
+	ErrDeployFailed     = errors.New("deploy task failed")
+	ErrDeployUnverified = errors.New("deployment could not be verified")
+	ErrPreviewFailed    = errors.New("preview task failed")
+	ErrStatusFailed     = errors.New("status task failed")
+	ErrMiseCommand      = errors.New("mise command failed")
 )
 
 // Error is a structured mise execution error carrying a stable machine code,

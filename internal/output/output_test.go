@@ -250,3 +250,10 @@ func TestPrinterErrorEnvelopes(t *testing.T) {
 		}
 	})
 }
+
+func TestRedactDeploymentDiagnostics(t *testing.T) {
+	got := Redact("Authorization: Basic private-1\nhttps://git:private-2@site.test/?token=private-3&device_code=private-4")
+	if strings.Contains(got, "private-") || strings.Count(got, RedactedPlaceholder) != 4 {
+		t.Fatalf("unsafe diagnostics %q", got)
+	}
+}

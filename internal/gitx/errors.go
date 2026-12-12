@@ -10,28 +10,50 @@ import (
 
 // Structured error codes returned by internal/gitx operations.
 const (
-	CodeInvalidRepoTarget = "invalid_repo_target"
-	CodeInvalidBranchName = "invalid_branch_name"
-	CodeNotGitRepo        = "not_git_repo"
-	CodeNoOrigin          = "no_origin"
-	CodeRepoMismatch      = "repo_mismatch"
-	CodeTargetNotEmpty    = "target_not_empty"
-	CodeDetachedHead      = "detached_head"
-	CodeDirtyWorktree     = "dirty_worktree"
-	CodeGitCommand        = "git_command_failed"
+	CodeWorkspaceChanged      = "workspace_changed"
+	CodePushUnknown           = "push_unknown"
+	CodePushRejected          = "push_rejected"
+	CodeAccessDenied          = "access_denied"
+	CodeSyncRequired          = "sync_required"
+	CodePushDestination       = "push_destination_mismatch"
+	CodeRemoteMainMissing     = "remote_main_missing"
+	CodeDefaultBranchMismatch = "default_branch_mismatch"
+	CodeOperationInProgress   = "operation_in_progress"
+	CodeWorkspaceBusy         = "workspace_busy"
+	CodeInvalidRepoTarget     = "invalid_repo_target"
+	CodeInvalidBranchName     = "invalid_branch_name"
+	CodeNotGitRepo            = "not_git_repo"
+	CodeNoOrigin              = "no_origin"
+	CodeRepoMismatch          = "repo_mismatch"
+	CodeTargetNotEmpty        = "target_not_empty"
+	CodeUnbornHead            = "unborn_head"
+	CodeDetachedHead          = "detached_head"
+	CodeDirtyWorktree         = "dirty_worktree"
+	CodeGitCommand            = "git_command_failed"
 )
 
 // Sentinel errors for programmatic matching with errors.Is.
 var (
-	ErrInvalidRepoTarget = errors.New("invalid repository target")
-	ErrInvalidBranchName = errors.New("invalid branch name")
-	ErrNotGitRepo        = errors.New("not a git repository")
-	ErrNoOrigin          = errors.New("git remote origin not configured")
-	ErrRepoMismatch      = errors.New("directory belongs to a different repository")
-	ErrTargetNotEmpty    = errors.New("target directory is not empty")
-	ErrDetachedHead      = errors.New("repository is in detached HEAD state")
-	ErrDirtyWorktree     = errors.New("workspace has uncommitted changes")
-	ErrGitCommand        = errors.New("git command failed")
+	ErrWorkspaceChanged      = errors.New("workspace changed")
+	ErrPushUnknown           = errors.New("push outcome unknown")
+	ErrPushRejected          = errors.New("push rejected")
+	ErrAccessDenied          = errors.New("permission denied")
+	ErrSyncRequired          = errors.New("synchronization required")
+	ErrPushDestination       = errors.New("ambiguous push destination")
+	ErrRemoteMainMissing     = errors.New("origin is missing main")
+	ErrDefaultBranchMismatch = errors.New("the default branch must be main")
+	ErrOperationInProgress   = errors.New("unfinished Git operation")
+	ErrWorkspaceBusy         = errors.New("workspace is busy")
+	ErrInvalidRepoTarget     = errors.New("invalid repository target")
+	ErrInvalidBranchName     = errors.New("invalid branch name")
+	ErrNotGitRepo            = errors.New("not a git repository")
+	ErrNoOrigin              = errors.New("git remote origin not configured")
+	ErrRepoMismatch          = errors.New("directory belongs to a different repository")
+	ErrTargetNotEmpty        = errors.New("target directory is not empty")
+	ErrUnbornHead            = errors.New("workspace has no checked-out commit")
+	ErrDetachedHead          = errors.New("repository is in detached HEAD state")
+	ErrDirtyWorktree         = errors.New("workspace has uncommitted changes")
+	ErrGitCommand            = errors.New("git command failed")
 )
 
 // Error is a structured Git workspace error carrying a stable machine code,

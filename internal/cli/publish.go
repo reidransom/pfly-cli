@@ -1,0 +1,135 @@
+package cli
+
+import (
+	"context"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/reidransom/pfly-cli/internal/gitx"
+	"github.com/reidransom/pfly-cli/internal/misex"
+)
+
+func newPublishCommand(app *App) *cobra.Command {
+	var dir, confirm string
+	var timeout time.Duration
+	cmd := &cobra.Command{
+		Use:   "publish",
+		Short: "Publish a reviewed working version to the Live Website",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			var revision *string
+			if cmd.Flags().Changed("confirm") {
+				revision = &confirm
+			}
+			r := newDeploymentReport()
+			r.Branch = gitx.DefaultLiveBranch
+			err := app.publish(cmd.Context(), &r, dir, revision, timeout)
+			return r.render(app.Printer, "publish", err)
+		},
+	}
+	cmd.Flags().StringVar(&dir, "dir", "", "Path inside your website workspace")
+	cmd.Flags().StringVar(&confirm, "confirm", "", "Publish the reviewed revision by its full commit SHA")
+	cmd.Flags().DurationVar(&timeout, "timeout", misex.DefaultDeployTimeout, "Maximum time to publish the Live Website")
+	return cmd
+}
+
+func (a *App) publish(ctx context.Context, r *deploymentReport, dir string, confirm *string, timeout time.Duration) error {
+	if timeout <= 0 {
+		return NewError("invalid_timeout", "Timeout must be greater than zero.")
+	}
+	w, err := a.lockWorkspace(ctx, dir)
+	if err != nil {
+		return err
+	}
+	defer w.Close()
+
+	p, err := a.reviewPublish(ctx, w, r, confirm)
+	if err != nil {
+		return err
+	}
+	intent, err := a.approvePublish(ctx, w, p)
+	if err != nil {
+		return err
+	}
+	if err := w.revalidatePublish(ctx, p); err != nil {
+		return err
+	}
+	return w.applyPublish(ctx, r, p, intent, timeout)
+}
+
+func (w *lockedWorkspace) applyPublish(ctx context.Context, r *deploymentReport, p *publishPlan, intent string, timeout time.Duration) (err error) {
+	checkout, err := w.git.SwitchForPublish(ctx, w.root, p.source, p.BaseRevision)
+	undo := true
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		var restoreErr error
+		r.WorkspaceBranch, restoreErr = w.git.RestorePublish(cleanup, w.root, checkout, undo)
+		if restoreErr != nil {
+			if err == nil {
+				err = WrapError("workspace_restore_failed", "Your website was published, but the workspace could not be restored.", restoreErr)
+				r.Recovery = "Do not publish again."
+			}
+			if r.WorkspaceBranch != "" {
+				r.Recovery += " Your workspace is on " + r.WorkspaceBranch + "."
+			}
+			r.Recovery += " Check for unfinished changes and return to " + p.SourceBranch + " when safe."
+		}
+	}()
+	if err != nil {
+		r.Recovery = "Check your workspace before reviewing the publication again."
+		return err
+	}
+
+	if p.BaseRevision != p.Revision {
+		r.Push, err = w.git.PushPublication(ctx, w.root, checkout.Live, p.dash.Raw, intent)
+		if err != nil {
+			undo, err = w.reconcilePublish(ctx, r, p, err)
+			return err
+		}
+	}
+	undo = false
+	if err := w.verifyDeploy(ctx, checkout.Live); err != nil {
+		r.Recovery = "Check your workspace and run pfly sync before reviewing the publication again."
+		return err
+	}
+	if p.BaseRevision == p.Revision {
+		r.Push = gitx.PushUpToDate
+	}
+
+	result, err := w.mise.RunDeploy(ctx, w.root, misex.DeployOptions{
+		Revision: p.Revision, Branch: p.TargetBranch, Environment: "live", Timeout: timeout,
+		TargetURL: p.TargetURL, PublishIntent: intent,
+	})
+	if err == nil && canonicalLiveURL(result.URL) != p.TargetURL {
+		err = NewError(misex.CodeDeployUnverified, "The published address did not match the reviewed Live Website.")
+	}
+	r.recordDeploy(result, err)
+	return err
+}
+
+// A lost push response never authorizes deployment. Inspect the actual origin
+// even on interruption, with a separate budget from local restoration.
+func (w *lockedWorkspace) reconcilePublish(ctx context.Context, r *deploymentReport, p *publishPlan, pushErr error) (undo bool, err error) {
+	r.Recovery = "Check the online revision and run pfly sync before reviewing the publication again."
+	if r.Push == gitx.PushNotAttempted {
+		return true, pushErr
+	}
+	check, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	tip, exists, err := w.git.RemoteHead(check, w.root, p.TargetBranch)
+	if err != nil || !exists {
+		r.Recovery = "Ask the developer to check the local and online live revisions before publishing again."
+		return false, pushErr
+	}
+	if r.Push == gitx.PushUnknown && tip == p.Revision {
+		r.Push = gitx.PushUpdated
+		r.Recovery = "Run pfly status and review a new publication plan before continuing."
+		return false, NewError("push_interrupted", "The reviewed revision is online, but publication was interrupted.")
+	}
+	if r.Push == gitx.PushRejected && tip == p.BaseRevision {
+		r.Recovery = "Check your permission to publish before reviewing a new publication plan."
+	}
+	return tip == p.BaseRevision, pushErr
+}

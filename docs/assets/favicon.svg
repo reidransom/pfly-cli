@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>pFly terminal</title>
+  <defs>
+    <linearGradient id="edge" x2="1" y2="1">
+      <stop stop-color="#6ae7fa"/>
+      <stop offset="1" stop-color="#5151cd"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="62" height="62" rx="13" fill="#0a1427" stroke="url(#edge)" stroke-width="2"/>
+  <path fill="#35cff5" d="M8 18 15 11 36 32 15 53 8 46 22 32Z"/>
+  <path fill="#d7faff" d="M8 18 15 11 36 32Z"/>
+  <path fill="#159fee" d="M22 32H36L15 53Z"/>
+  <path fill="#6ae7fa" d="M30 52 38 44H57L49 52Z"/>
+  <path fill="#b6f1fc" d="M30 52 38 44H57Z"/>
+</svg>

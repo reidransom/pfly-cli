@@ -812,3 +812,33 @@ func TestHelpers(t *testing.T) {
 		t.Fatalf("IsClean(nonGit) = %v, want ErrNotGitRepo", err)
 	}
 }
+
+type remoteHeadRunner struct {
+	execx.Runner
+	response string
+}
+
+func (r remoteHeadRunner) Run(ctx context.Context, spec execx.Spec) (execx.Result, error) {
+	switch strings.Join(spec.Args, " ") {
+	case "remote get-url origin":
+		return execx.Result{Stdout: "https://example.com/site.git\n"}, nil
+	case "ls-remote --exit-code --heads origin refs/heads/main":
+		return execx.Result{Stdout: r.response}, nil
+	default:
+		return execx.Result{}, errors.New("unexpected git invocation")
+	}
+}
+
+func TestRemoteHeadRequiresExactRefAndFullOID(t *testing.T) {
+	oid := strings.Repeat("a", 40)
+	for _, response := range []string{
+		"", "abc\trefs/heads/main\n", strings.Repeat("0", 40) + "\trefs/heads/main\n",
+		strings.Repeat("z", 40) + "\trefs/heads/main\n", oid + "\trefs/heads/other\n",
+		strings.Repeat(oid+"\trefs/heads/main\n", 2),
+	} {
+		client := New(Options{Runner: remoteHeadRunner{response: response}})
+		if _, exists, err := client.RemoteHead(t.Context(), ".", "main"); err == nil || exists {
+			t.Errorf("accepted invalid response %q", response)
+		}
+	}
+}

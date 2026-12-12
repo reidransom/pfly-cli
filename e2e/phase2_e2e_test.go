@@ -1,0 +1,374 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+const (
+	previewURL = "https://preview.directory.test"
+	liveURL    = "https://main.directory.test"
+)
+
+type website struct {
+	t                                       *testing.T
+	env                                     []string
+	gitBin, origin, hosting, localURL, base string
+}
+
+func newWebsite(t *testing.T) *website {
+	t.Helper()
+	git, mise := requireHostTools(t)
+	local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(local.Close)
+	w := &website{t: t, gitBin: git, hosting: t.TempDir(), localURL: local.URL}
+	for _, provider := range []string{"directory", "archive"} {
+		if err := os.MkdirAll(filepath.Join(w.hosting, provider, "main"), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := strings.Join([]string{filepath.Dir(mise), filepath.Dir(git), "/usr/bin", "/bin"}, string(os.PathListSeparator))
+	w.env = isolatedEnv(t, t.TempDir(), path, "GORACE=atexit_sleep_ms=0", "MISE_OFFLINE=true", "GIT_ALLOW_PROTOCOL=file",
+		"GIT_TERMINAL_PROMPT=0", "GIT_AUTHOR_NAME=Editor", "GIT_AUTHOR_EMAIL=editor@example.test",
+		"GIT_COMMITTER_NAME=Editor", "GIT_COMMITTER_EMAIL=editor@example.test",
+		"HOSTING="+w.hosting, "LOCAL_URL="+w.localURL)
+	w.origin = createBareWebsiteRepo(t, git, w.env, "website", w.read("testdata/phase2/mise.toml"))
+	w.env = append(w.env, "ORIGIN="+w.origin)
+	w.base = w.git(w.origin, "rev-parse", "main")
+	return w
+}
+
+func (w *website) git(dir string, args ...string) string {
+	w.t.Helper()
+	return runGitOrFail(w.t, w.gitBin, w.env, dir, args...)
+}
+
+func (w *website) write(dir, name, content string) {
+	w.t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0755); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+func (w *website) read(path string) string {
+	w.t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return string(data)
+}
+
+func (w *website) log(file, want string) {
+	w.t.Helper()
+	data, err := os.ReadFile(filepath.Join(w.hosting, file))
+	if (err != nil && !os.IsNotExist(err)) || string(data) != want {
+		w.t.Fatalf("hosting %s = %q (%v), want %q", file, data, err, want)
+	}
+}
+
+type result map[string]any
+
+func (r result) check(t *testing.T, want result) {
+	t.Helper()
+	for key, value := range want {
+		if got, ok := r[key]; !ok || !reflect.DeepEqual(got, value) {
+			t.Fatalf("want %s=%v, got %#v", key, value, r)
+		}
+	}
+}
+
+func (r result) section(t *testing.T, key string) result {
+	t.Helper()
+	obj, ok := r[key].(map[string]any)
+	if !ok {
+		t.Fatalf("missing %q in %+v", key, r)
+	}
+	return obj
+}
+
+func (w *website) run(dir, wantError string, args ...string) result {
+	w.t.Helper()
+	stdout, stderr, exit := runPfly(w.t, w.env, dir, append(args, "--no-browser", "--json", "--verbose")...)
+	return w.parse(stdout, stderr, exit, args[0], wantError)
+}
+
+func (w *website) parse(stdout, stderr string, exit int, command, wantError string) result {
+	w.t.Helper()
+	assertNoSecrets(w.t, command, stdout+stderr, "fixture-secret")
+	var r result
+	if err := json.Unmarshal([]byte(stdout), &r); err != nil || (exit == 0) != (wantError == "") || strings.Contains(stderr, "[y/N]") {
+		w.t.Fatalf("pfly %s expected %q, got exit %d: %s\n%s", command, wantError, exit, stdout, stderr)
+	}
+	r.check(w.t, result{"ok": exit == 0, "command": command})
+	if wantError != "" {
+		r.section(w.t, "error").check(w.t, result{"code": wantError})
+	}
+	return r
+}
+
+func (w *website) open() string {
+	w.t.Helper()
+	parent := w.t.TempDir()
+	w.run(parent, "", "open", w.origin).check(w.t, result{"branch": "preview", "local_preview_url": w.localURL})
+	return filepath.Join(parent, "website")
+}
+
+func (w *website) reviewedRevision(dir string) string {
+	w.t.Helper()
+	p := w.run(dir, "authorization_required", "publish").section(w.t, "plan")
+	p.check(w.t, result{"target_branch": "main", "target_url": liveURL, "source_branch": "preview",
+		"revision": w.git(dir, "rev-parse", "HEAD"), "base_revision": w.git(w.origin, "rev-parse", "main")})
+	return p["revision"].(string)
+}
+
+func (w *website) state(dir, main, preview string) {
+	w.t.Helper()
+	refs := main + " refs/heads/main"
+	if preview != "" {
+		refs += "\n" + preview + " refs/heads/preview"
+	}
+	if got := w.git(w.origin, "show-ref"); got != refs {
+		w.t.Fatalf("refs %q, want %q", got, refs)
+	}
+	if w.git(dir, "rev-parse", "main") != main || w.git(dir, "branch", "--show-current") != "preview" || w.git(dir, "status", "--porcelain") != "" {
+		w.t.Fatalf("unexpected checkout: %s", w.git(dir, "status", "-sb"))
+	}
+}
+
+func TestPhase2Lifecycle(t *testing.T) {
+	w := newWebsite(t)
+	dev := t.TempDir()
+	w.git(dev, "clone", w.origin, ".")
+	w.git(w.origin, "update-ref", "-d", "refs/heads/main")
+	failed := w.run(dev, "doctor_failed", "doctor")
+	var remote result
+	for _, check := range failed["checks"].([]any) {
+		obj := check.(map[string]any)
+		if obj["name"] == "remote_main" {
+			remote = obj
+		}
+	}
+	remote.check(t, result{"passed": false})
+	w.git(w.origin, "update-ref", "refs/heads/main", w.base)
+	w.run(dev, "", "doctor").check(t, result{"local_preview_url": w.localURL})
+	if w.git(dev, "branch", "--show-current") != "main" {
+		t.Fatal("doctor changed checkout")
+	}
+	w.remove(w.hosting, "previews")
+	a, b := w.open(), w.open()
+	w.state(a, w.base, "")
+	w.write(a, "index.md", "# New title\n")
+	w.run(a, "", "preview").check(t, result{"branch": "preview", "local_preview_url": w.localURL})
+	w.log("previews", "preview\npreview\npreview\n")
+	status := w.run(a, "", "status")
+	status.check(t, result{"partial": false, "shared_preview": nil})
+	status.section(t, "git").check(t, result{"dirty": true, "upstream_exists": false})
+	status.section(t, "live_website").check(t, result{"url": liveURL, "deployed": false})
+	w.log("attempts", "")
+	shared := w.run(a, "", "share")
+	rev := w.git(a, "rev-parse", "HEAD")
+	shared.check(t, result{"url": previewURL, "revision": rev, "commit_created": true, "live_website_changed": false, "push": "updated"})
+	w.state(a, w.base, rev)
+	w.log("directory/preview/index.html", "<h1>New title</h1>\n")
+	w.run(b, "", "sync").check(t, result{"before": w.base, "after": rev, "changed": true})
+	w.state(b, w.base, rev)
+	previous := w.reviewedRevision(a)
+	w.log("attempts", "preview\n")
+	w.write(b, "index.md", "# Another title\n")
+	w.run(b, "", "share").check(t, result{"url": previewURL, "commit_created": true, "push": "updated"})
+	second := w.git(b, "rev-parse", "HEAD")
+	w.run(a, "", "sync").check(t, result{"after": second})
+	w.state(a, w.base, second)
+	w.run(a, "approval_stale", "publish", "--confirm", previous).check(t, result{"push": "not_attempted", "deploy": "not_attempted"})
+	w.state(a, w.base, second)
+	w.log("attempts", "preview\npreview\n")
+	w.run(a, "", "publish", "--confirm", w.reviewedRevision(a)).check(t, result{"url": liveURL, "revision": second, "live_website_changed": true, "workspace_branch": "preview"})
+	status = w.run(a, "", "status")
+	status.check(t, result{"partial": false})
+	status.section(t, "git").check(t, result{"dirty": false, "revision": second, "branch": "preview"})
+	status.section(t, "shared_preview").check(t, result{"url": previewURL, "deployed": true, "branch": "preview"})
+	status.section(t, "live_website").check(t, result{"url": liveURL, "deployed": true, "branch": "main"})
+	w.state(a, second, second)
+	w.log("directory/main/index.html", "<h1>Another title</h1>\n")
+	w.log("targets", previewURL+"\n")
+	w.log("attempts", "preview\npreview\nmain\n")
+	w.log("releases", previewURL+" "+rev+"\n"+previewURL+" "+second+"\n"+liveURL+" "+second+"\n")
+
+	// Replace both the renderer and storage backend in the site's task configuration.
+	config := strings.NewReplacer(`"directory"`, `"archive"`, `"heading"`, `"text"`).Replace(w.read(filepath.Join(a, "mise.toml")))
+	w.write(a, "mise.toml", config)
+	w.run(a, "", "share").check(t, result{"url": "https://preview.archive.test"})
+	cmd := exec.Command("tar", "-xOf", filepath.Join(w.hosting, "archive/preview/site.tar"), "index.html")
+	cmd.Env = w.env
+	if out, err := cmd.Output(); err != nil || string(out) != "<pre># Another title</pre>\n" {
+		t.Fatalf("archive: %s %v", out, err)
+	}
+	if got := w.git(a, "ls-files"); got != "index.md\nmise.toml" {
+		t.Fatalf("unexpected site files: %s", got)
+	}
+}
+
+func TestPhase2Conflict(t *testing.T) {
+	w := newWebsite(t)
+	a, b := w.open(), w.open()
+	w.write(a, "index.md", "# Alice\n")
+	w.write(b, "index.md", "# Bob\n")
+	remote := w.run(a, "", "share")["revision"].(string)
+	w.run(b, "dirty_worktree", "sync")
+	local := w.run(b, "sync_required", "share")
+	local.check(t, result{"push": "rejected", "deploy": "not_attempted", "commit_created": true})
+	w.run(b, "sync_conflict", "sync").check(t, result{"conflicting_files": []any{"index.md"}, "merge_aborted": true, "after": local["revision"]})
+	w.state(b, w.base, remote)
+	if w.git(b, "show", "HEAD:index.md") != "# Bob" || w.git(w.origin, "show", "preview:index.md") != "# Alice" {
+		t.Fatal("lost an editor's work")
+	}
+	w.log("attempts", "preview\n")
+}
+
+func (w *website) remove(dir, name string) {
+	w.t.Helper()
+	if err := os.Remove(filepath.Join(dir, name)); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+func TestPhase2Retry(t *testing.T) {
+	w := newWebsite(t)
+	dir := w.open()
+	w.write(dir, "index.md", "# Saved\n")
+	w.write(w.hosting, "malformed", "")
+	w.run(dir, "deploy_unverified", "share").check(t, result{"push": "updated", "deploy": "unverified", "live_website_changed": nil})
+	rev := w.git(dir, "rev-parse", "HEAD")
+	w.state(dir, w.base, rev)
+	w.log("releases", "")
+	w.remove(w.hosting, "malformed")
+	w.run(dir, "", "share").check(t, result{"revision": rev, "commit_created": false, "push": "up_to_date", "url": previewURL})
+	w.log("targets", previewURL+"\n")
+
+	w.write(w.hosting, "offline", "")
+	status := w.run(dir, "", "status")
+	status.check(t, result{"partial": true, "shared_preview": nil, "live_website": nil})
+	status.section(t, "local_preview").check(t, result{"running": true, "url": w.localURL})
+	w.run(dir, "live_target_unavailable", "publish")
+	w.remove(w.hosting, "offline")
+	reviewed := w.reviewedRevision(dir)
+	w.write(w.origin, "hooks/pre-receive", "#!/bin/sh\necho 'permission denied password=fixture-secret' >&2\nexit 1\n")
+	w.run(dir, "access_denied", "publish", "--confirm", reviewed).check(t, result{"push": "rejected", "deploy": "not_attempted"})
+	w.state(dir, w.base, rev)
+	w.log("attempts", "preview\npreview\n")
+	w.remove(w.origin, "hooks/pre-receive")
+	w.write(w.hosting, "deny", "")
+	w.run(dir, "deploy_failed", "publish", "--confirm", reviewed).check(t, result{"push": "updated", "deploy": "failed", "live_website_changed": nil})
+	w.state(dir, rev, rev)
+	w.run(dir, "", "status").section(t, "live_website").check(t, result{"deployed": false})
+	w.remove(w.hosting, "deny")
+	w.write(dir, ".git/hooks/pre-push", "#!/bin/sh\nexit 1\n")
+	w.run(dir, "", "publish", "--confirm", reviewed).check(t, result{"revision": rev, "push": "up_to_date", "url": liveURL})
+	w.state(dir, rev, rev)
+	w.log("releases", previewURL+" "+rev+"\n"+liveURL+" "+rev+"\n")
+}
+
+// A real Git hook or deployment task interrupts the CLI after recording the
+// external effect but before returning its result. Avoid timing the signal.
+func (w *website) interrupt(dir, wantError string, args ...string) result {
+	w.t.Helper()
+	ctx, cancel := context.WithTimeout(w.t.Context(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/bin/sh", append([]string{"-c", `export CLI_PID=$$; exec "$@"`, "sh", pflyBinaryPath, "--json"}, args...)...)
+	cmd.Dir, cmd.Env = dir, w.env
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err == nil || ctx.Err() != nil {
+		w.t.Fatalf("expected interruption: %v %s %s", err, &stdout, &stderr)
+	}
+	pid := strings.TrimSpace(w.read(filepath.Join(w.hosting, "pid")))
+	number, err := strconv.Atoi(pid)
+	if err != nil || number <= 1 {
+		w.t.Fatalf("invalid task pid %q", pid)
+	}
+	// A killed orphan can be a zombie until the system reaps it.
+	if syscall.Kill(number, 0) != syscall.ESRCH {
+		out, err := exec.Command("ps", "-o", "stat=", "-p", pid).Output()
+		if !strings.HasPrefix(strings.TrimSpace(string(out)), "Z") && syscall.Kill(number, 0) != syscall.ESRCH {
+			_ = syscall.Kill(number, syscall.SIGKILL)
+			w.t.Fatalf("fixture process %s still running (%s, %v)", pid, out, err)
+		}
+	}
+	w.remove(w.hosting, "pid")
+	return w.parse(stdout.String(), stderr.String(), cmd.ProcessState.ExitCode(), args[0], wantError)
+}
+
+func TestPhase2Interruption(t *testing.T) {
+	w := newWebsite(t)
+	dir := w.open()
+	const interruptHook = `#!/bin/sh
+echo $$ > "$HOSTING/pid"
+kill -INT "$CLI_PID"
+exec sleep 20
+`
+	w.write(w.hosting, "interrupt-fetch", interruptHook)
+	w.git(dir, "config", "remote.origin.uploadpack", `"$HOSTING/interrupt-fetch"`)
+	w.interrupt(dir, "git_command_failed", "sync").check(t, result{"changed": false})
+	w.git(dir, "config", "--unset", "remote.origin.uploadpack")
+	w.state(dir, w.base, "")
+	w.run(dir, "", "sync").check(t, result{"changed": false})
+
+	w.write(dir, "index.md", "# Keep this revision\n")
+	w.write(w.origin, "hooks/post-receive", interruptHook)
+	w.interrupt(dir, "push_unknown", "share").check(t, result{"push": "unknown", "deploy": "not_attempted", "commit_created": true})
+	rev := w.git(dir, "rev-parse", "HEAD")
+	w.state(dir, w.base, rev)
+	w.log("attempts", "")
+	w.remove(w.origin, "hooks/post-receive")
+	w.run(dir, "", "share").check(t, result{"push": "up_to_date", "commit_created": false, "revision": rev})
+	w.write(w.hosting, "interrupt-status", "")
+	w.interrupt(dir, "live_target_unavailable", "publish")
+	w.state(dir, w.base, rev)
+	w.remove(w.hosting, "interrupt-status")
+	w.write(w.origin, "hooks/post-receive", interruptHook)
+	w.interrupt(dir, "push_interrupted", "publish", "--confirm", w.reviewedRevision(dir)).check(t, result{"push": "updated", "deploy": "not_attempted"})
+	w.state(dir, rev, rev)
+	w.log("attempts", "preview\n")
+	w.remove(w.origin, "hooks/post-receive")
+
+	w.write(w.hosting, "interrupt", "")
+	w.interrupt(dir, "deploy_unverified", "publish", "--confirm", w.reviewedRevision(dir)).check(t, result{"push": "up_to_date", "deploy": "unverified", "live_website_changed": nil})
+	w.state(dir, rev, rev)
+	w.run(dir, "", "status").section(t, "live_website").check(t, result{"deployed": true, "url": liveURL})
+	w.log("releases", previewURL+" "+rev+"\n"+liveURL+" "+rev+"\n")
+}
+
+func TestPhase2CleanupFailure(t *testing.T) {
+	w := newWebsite(t)
+	dir := w.open()
+	w.write(dir, "index.md", "# Publish directly\n")
+	w.git(dir, "commit", "-am", "Reviewed")
+	rev := w.git(dir, "rev-parse", "HEAD")
+	w.write(dir, ".git/hooks/post-checkout", `#!/bin/sh
+if test "$(git branch --show-current)" = preview; then exit 1; fi
+`)
+	r := w.run(dir, "workspace_restore_failed", "publish", "--confirm", w.reviewedRevision(dir))
+	r.check(t, result{"url": liveURL, "deploy": "succeeded", "live_website_changed": true, "workspace_branch": "preview"})
+	if !strings.Contains(r["recovery"].(string), "Do not publish") {
+		t.Fatal(r)
+	}
+	w.state(dir, rev, "")
+	w.log("releases", liveURL+" "+rev+"\n")
+}

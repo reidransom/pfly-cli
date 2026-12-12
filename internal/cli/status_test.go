@@ -1,0 +1,261 @@
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/reidransom/pfly-cli/internal/auth"
+	"github.com/reidransom/pfly-cli/internal/execx"
+	"github.com/reidransom/pfly-cli/internal/gitx"
+	"github.com/reidransom/pfly-cli/internal/misex"
+	"github.com/reidransom/pfly-cli/internal/output"
+)
+
+const statusConfig = `[tasks.local-status]
+run = '''
+test -f index.html
+test "$MISE_TASK_RUN_AUTO_INSTALL" = false
+test "$GIT_TERMINAL_PROMPT" = 0
+test "$R2WARE_GIT_NO_BROWSER" = 1
+case "$SCENARIO" in
+  local|both) exit 1 ;;
+  missing) exec pfly-missing-preview-tool ;;
+  slow) sleep 10 ;;
+esac
+echo '{"running":true,"url":"http://localhost:4000"}'
+'''
+
+[tasks.remote-status]
+run = '''
+case "$SCENARIO" in
+  remote|both) exit 1 ;;
+  offline)
+    echo "warning: remote status unavailable: $DASH_API_TOKEN" >&2
+    echo '{"shared_preview":null,"live_website":null}' ;;
+  degraded)
+    echo '{"shared_preview":{"branch":"review","state":"ready"},"live_website":{"branch":"main","state":"degraded","deployed":false}}' ;;
+  no_preview)
+    echo '{"shared_preview":null,"live_website":{"branch":"main","url":"https://site.test","state":"ready","deployed":false}}' ;;
+  *)
+    echo '{"shared_preview":{"branch":"fallback","state":"ready","url":"https://preview.test","deployed":true,"deployed_at":"2026-06-01T12:00:00Z"},"live_website":{"branch":"main","url":"https://site.test","state":"ready","deployed":false}}' ;;
+esac
+'''
+
+[tasks.deploy]
+run = "touch deployed"
+[tasks.preview]
+run = "touch started"
+`
+
+func statusFixture(t *testing.T) (string, []string) {
+	t.Helper()
+	requireRealGitAndMise(t)
+	env := execx.MergeEnv(isolatedToolEnv(t, t.TempDir()), "DASH_API_TOKEN=private-token", "SCENARIO=")
+	repo := createLocalFixtureRepo(t, env, statusConfig)
+	runGitOrFail(t, env, repo, "remote", "add", "origin", "https://user:private-password@Site.Test:443/git/blog.git")
+	runGitOrFail(t, env, repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+	runGitOrFail(t, env, repo, "switch", "-c", "draft")
+	if err := misex.New(misex.Options{Env: env}).TrustRoot(t.Context(), repo); err != nil {
+		t.Fatal(err)
+	}
+	return repo, env
+}
+
+func runStatus(t *testing.T, cwd string, env []string, args ...string) (int, string, string) {
+	t.Helper()
+	opener, svc := &spyBrowser{}, &spyAuthService{}
+	app, out, diag := newIsolatedApp(env, cwd, opener, svc)
+	code := ExecuteCommand(NewRootCommand(app), app, append([]string{"status"}, args...))
+	if len(opener.urls)+len(svc.loginCalls)+len(svc.logoutCalls) != 0 {
+		t.Fatal("unexpected browser or authentication call")
+	}
+	if strings.Contains(out.String()+diag.String(), "private-") {
+		t.Fatal("credentials leaked")
+	}
+	return code, out.String(), diag.String()
+}
+
+func readStatus(t *testing.T, cwd string, env []string, args ...string) statusReport {
+	t.Helper()
+	code, out, diag := runStatus(t, cwd, env, append([]string{"--json"}, args...)...)
+	var got struct {
+		OK      bool
+		Command string
+		statusReport
+	}
+	if code != 0 || json.Unmarshal([]byte(out), &got) != nil || !got.OK || got.Command != "status" || got.Warnings == nil {
+		t.Fatalf("code %d, output %s, diagnostics %s", code, out, diag)
+	}
+	return got.statusReport
+}
+
+func TestStatusWorkspaceAndHosting(t *testing.T) {
+	repo, env := statusFixture(t)
+	home, _ := execx.EnvValue(env, "HOME")
+	path, _ := auth.StorePath(home, "")
+	store := auth.NewStore(path)
+	stamp := time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)
+	if err := store.Upsert(auth.DefaultOrigin, auth.Account{Scope: auth.ScopePublish}); err != nil {
+		t.Fatal(err)
+	}
+	if got := readStatus(t, repo, env); got.Auth.Scope != auth.ScopeUnknown || got.Partial {
+		t.Fatalf("unrelated account: %+v", got)
+	}
+	if err := store.Upsert("https://site.test", auth.Account{Scope: auth.ScopePreview, UpdatedAt: stamp, Name: "private-name"}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(repo, "pages"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	runGitOrFail(t, env, repo, "commit", "--allow-empty", "-m", "local revision")
+	refs := runGitOrFail(t, env, repo, "show-ref")
+	got := readStatus(t, filepath.Dir(repo), env, "--dir", "site/pages", "--verbose")
+	g := got.Git
+	if got.Partial || len(got.Warnings) != 0 || g.Dirty || *g.Branch != "draft" || g.Revision != runGitOrFail(t, env, repo, "rev-parse", "HEAD") ||
+		g.UpstreamExists || *g.ComparisonRef != "origin/main" || *g.Ahead != 1 || *g.Behind != 0 {
+		t.Fatalf("unexpected snapshot %+v, warnings %+v", g, got.Warnings)
+	}
+	if got.Auth.Scope != auth.ScopePreview || !got.Auth.UpdatedAt.Equal(stamp) ||
+		!got.LocalPreview.Running || got.LocalPreview.URL != "http://localhost:4000" ||
+		got.SharedPreview.Branch != "fallback" || !*got.SharedPreview.Deployed || got.SharedPreview.DeployedAt == "" ||
+		got.LiveWebsite.Branch != "main" || *got.LiveWebsite.Deployed {
+		t.Fatalf("unexpected account or hosting: %+v", got)
+	}
+	code, out, diag := runStatus(t, repo, env)
+	if code != 0 || diag != "" || !strings.Contains(out, "Shared Preview: fallback (deployed)") || !strings.Contains(out, "Live Website: main (not deployed)") ||
+		!strings.Contains(out, "last known origin/main") {
+		t.Fatalf("unexpected human output: %s %s", out, diag)
+	}
+	assertNoGitOrMiseJargon(t, out)
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(before, after) || refs != runGitOrFail(t, env, repo, "show-ref") ||
+		runGitOrFail(t, env, repo, "status", "--porcelain") != "" {
+		t.Fatalf("account, refs or working tree changed: %v", err)
+	}
+	runGitOrFail(t, env, repo, "update-ref", "refs/remotes/origin/draft", "HEAD")
+	got = readStatus(t, repo, env)
+	if !got.Git.UpstreamExists || *got.Git.ComparisonRef != "origin/draft" || *got.Git.Ahead != 0 || *got.Git.Behind != 0 {
+		t.Fatalf("working version comparison: %+v", got.Git)
+	}
+	if err := os.WriteFile(path, []byte("bad data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got = readStatus(t, repo, env)
+	if !got.Partial || got.Warnings[0].Section != "auth" || got.Auth.Scope != auth.ScopeUnknown || got.LiveWebsite == nil || got.LocalPreview == nil {
+		t.Fatalf("invalid account: %+v", got)
+	}
+}
+
+func TestStatusIndependentSections(t *testing.T) {
+	repo, env := statusFixture(t)
+	for _, tc := range []struct {
+		scenario      string
+		local, remote bool
+		code          string
+	}{
+		{"local", false, true, "status_failed"},
+		{"missing", false, true, "status_failed"},
+		{"remote", true, false, "status_failed"},
+		{"both", false, false, "status_failed"},
+		{"slow", false, true, "status_timeout"},
+		{"offline", true, false, "remote_warning"},
+		{"degraded", true, true, "deployment_unknown"},
+		{"no_preview", true, true, ""},
+	} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			e := execx.MergeEnv(env, "SCENARIO="+tc.scenario)
+			got := readStatus(t, repo, e, "--timeout=1s")
+			if (got.LocalPreview != nil) != tc.local || (got.LiveWebsite != nil) != tc.remote || got.Partial != (tc.code != "") ||
+				(got.Partial && (len(got.Warnings) == 0 || got.Warnings[0].Code != tc.code)) {
+				t.Fatalf("unexpected partial result: %+v", got)
+			}
+			switch tc.scenario {
+			case "both":
+				if len(got.Warnings) != 2 {
+					t.Fatalf("warnings %+v", got.Warnings)
+				}
+			case "offline":
+				code, _, diag := runStatus(t, repo, e)
+				if code != 0 || got.SharedPreview != nil || !strings.Contains(diag, "remote status unavailable") ||
+					!strings.Contains(got.Warnings[0].Message, output.RedactedPlaceholder) {
+					t.Fatalf("warning missing: %s %+v", diag, got.Warnings)
+				}
+			case "degraded":
+				if got.SharedPreview.Deployed != nil || got.LiveWebsite.Deployed != nil || got.LiveWebsite.State != "degraded" {
+					t.Fatalf("unverified deployments: %+v %+v", got.SharedPreview, got.LiveWebsite)
+				}
+			case "no_preview":
+				if got.SharedPreview != nil || *got.LiveWebsite.Deployed {
+					t.Fatal("unexpected hosting status")
+				}
+			}
+		})
+	}
+}
+
+func TestStatusUnavailableToolsAndDetachedWorkspace(t *testing.T) {
+	requireRealGitAndMise(t)
+	home := t.TempDir()
+	env := execx.MergeEnv(isolatedToolEnv(t, home), "MISE_YES=true", "MISE_TASK_RUN_AUTO_INSTALL=true")
+	repo := createLocalFixtureRepo(t, env, "[tools]\nnode = '22.1.0'\n"+statusConfig)
+	if err := os.WriteFile(filepath.Join(repo, "edit"), []byte("new"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	got := readStatus(t, repo, env)
+	if !got.Partial || !got.Git.Dirty || got.Git.UpstreamExists || got.Git.Ahead != nil || got.Git.Behind != nil || got.Git.ComparisonRef != nil ||
+		got.LocalPreview != nil || got.LiveWebsite != nil {
+		t.Fatalf("untrusted workspace: %+v", got)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(home, ".local/state/mise/trusted-configs")); len(entries) != 0 {
+		t.Fatal("status granted trust")
+	}
+	if err := misex.New(misex.Options{Env: env}).TrustRoot(t.Context(), repo); err != nil {
+		t.Fatal(err)
+	}
+	runGitOrFail(t, env, repo, "switch", "--detach")
+	got = readStatus(t, repo, env)
+	if got.Git.Branch != nil || got.Git.Revision == "" || got.LocalPreview == nil || got.LiveWebsite == nil {
+		t.Fatalf("detached observation with a missing unused tool: %+v", got)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".local/share/mise/installs/node")); !os.IsNotExist(err) {
+		t.Fatal("status attempted to install node")
+	}
+	bin := t.TempDir()
+	git, _ := exec.LookPath("git")
+	if err := os.Symlink(git, filepath.Join(bin, "git")); err != nil {
+		t.Fatal(err)
+	}
+	got = readStatus(t, repo, execx.MergeEnv(env, "PATH="+bin))
+	if !got.Partial || got.Git.Revision == "" || got.LocalPreview != nil || got.LiveWebsite != nil || len(got.Warnings) < 2 || got.Warnings[1].Code != "mise_missing" {
+		t.Fatalf("missing task runner: %+v", got)
+	}
+}
+
+func TestStatusFailures(t *testing.T) {
+	env := isolatedToolEnv(t, t.TempDir())
+	for _, tc := range []struct {
+		args []string
+		env  []string
+		code string
+	}{
+		{nil, env, gitx.CodeNotGitRepo},
+		{nil, execx.MergeEnv(env, "PATH="+t.TempDir()), "git_missing"},
+		{[]string{"--timeout=0"}, env, "invalid_timeout"},
+	} {
+		code, out, diag := runStatus(t, t.TempDir(), tc.env, append([]string{"--json"}, tc.args...)...)
+		var got output.ErrorEnvelope
+		if code == 0 || json.Unmarshal([]byte(out), &got) != nil || got.OK || got.Command != "status" || got.Error.Code != tc.code {
+			t.Fatalf("expected %s, got %d %s %s", tc.code, code, out, diag)
+		}
+	}
+}

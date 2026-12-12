@@ -1,7 +1,6 @@
 package auth
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,7 +8,6 @@ import (
 	"os"
 	"runtime"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/reidransom/pfly-cli/internal/bootstrap"
@@ -354,7 +352,7 @@ func (m *Manager) runCredentialGet(ctx context.Context, helperPath, scheme, host
 		runEnv = execx.MergeEnv(effEnv, envNoBrowser+"=1")
 	}
 
-	var noticeWriter *noticeLineWriter
+	var noticeWriter *output.NoticeWriter
 	spec := execx.Spec{
 		Name:  helperPath,
 		Args:  []string{"get"},
@@ -362,7 +360,7 @@ func (m *Manager) runCredentialGet(ctx context.Context, helperPath, scheme, host
 		Stdin: strings.NewReader(stdinPayload),
 	}
 	if m.printer != nil {
-		noticeWriter = newNoticeLineWriter(m.printer)
+		noticeWriter = output.NewNoticeWriter(m.printer)
 		spec.StderrWriter = noticeWriter
 	}
 
@@ -523,58 +521,4 @@ func splitLines(s string) []string {
 		return nil
 	}
 	return strings.Split(s, "\n")
-}
-
-// noticeLineWriter streams complete lines from a subprocess stderr directly to Printer.Notice
-// (which redacts secrets and writes to stderr) so headless device prompts appear immediately.
-type noticeLineWriter struct {
-	mu       sync.Mutex
-	printer  *output.Printer
-	buf      bytes.Buffer
-	wroteAny bool
-}
-
-func newNoticeLineWriter(printer *output.Printer) *noticeLineWriter {
-	return &noticeLineWriter{printer: printer}
-}
-
-func (w *noticeLineWriter) Write(p []byte) (int, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-
-	if len(p) == 0 {
-		return 0, nil
-	}
-	w.wroteAny = true
-	_, _ = w.buf.Write(p)
-
-	for {
-		data := w.buf.Bytes()
-		idx := bytes.IndexByte(data, '\n')
-		if idx < 0 {
-			break
-		}
-		line := strings.TrimSuffix(string(data[:idx]), "\r")
-		w.buf.Next(idx + 1)
-		w.printer.Notice(line)
-	}
-	return len(p), nil
-}
-
-func (w *noticeLineWriter) Flush() {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-
-	if w.buf.Len() == 0 {
-		return
-	}
-	line := strings.TrimSuffix(w.buf.String(), "\r")
-	w.buf.Reset()
-	w.printer.Notice(line)
-}
-
-func (w *noticeLineWriter) WroteAny() bool {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.wroteAny
 }

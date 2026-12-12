@@ -27,6 +27,10 @@ func (s *stubGit) RepoRoot(_ context.Context, dir string) (string, error) {
 	return s.root, nil
 }
 
+func (s *stubGit) RemoteHead(ctx context.Context, dir, branch string) (string, bool, error) {
+	return strings.Repeat("a", 40), true, nil
+}
+
 type stubMise struct {
 	miseTOML       string
 	checkErr       error
@@ -96,6 +100,7 @@ func TestDoctorRun_AllChecksPassWithRealHTTPServer(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	deployed := true
 	gitStub := &stubGit{root: "/tmp/site"}
 	miseStub := &stubMise{
 		tasks:          []string{"preview", "local-status", "remote-status", "deploy"},
@@ -105,7 +110,7 @@ func TestDoctorRun_AllChecksPassWithRealHTTPServer(t *testing.T) {
 			LiveWebsite: &misex.RemoteEnvironmentStatus{
 				Branch:   "main",
 				URL:      "https://example.com",
-				Deployed: true,
+				Deployed: &deployed,
 				State:    "ready",
 			},
 		},
@@ -129,6 +134,7 @@ func TestDoctorRun_AllChecksPassWithRealHTTPServer(t *testing.T) {
 
 	wantOrder := []string{
 		CheckGitRepo,
+		CheckRemoteMain,
 		CheckMiseTOML,
 		CheckMiseInstall,
 		CheckRequiredTasks,
@@ -199,13 +205,13 @@ func TestDoctorRun_PrerequisiteFailuresStopCascading(t *testing.T) {
 		if report.OK {
 			t.Fatal("expected OK=false")
 		}
-		if len(report.Checks) != 2 {
-			t.Fatalf("expected 2 checks, got %+v", report.Checks)
+		if len(report.Checks) != 3 {
+			t.Fatalf("expected 3 checks, got %+v", report.Checks)
 		}
-		if !report.Checks[0].Passed || report.Checks[1].Name != CheckMiseTOML || report.Checks[1].Passed {
+		if !report.Checks[0].Passed || report.Checks[2].Name != CheckMiseTOML || report.Checks[2].Passed {
 			t.Fatalf("unexpected checks: %+v", report.Checks)
 		}
-		if report.Checks[1].Hint == "" {
+		if report.Checks[2].Hint == "" {
 			t.Error("expected hint for mise_toml failure")
 		}
 		if len(miseStub.callSequence) != 1 {
@@ -224,16 +230,16 @@ func TestDoctorRun_PrerequisiteFailuresStopCascading(t *testing.T) {
 		if report.OK {
 			t.Fatal("expected OK=false")
 		}
-		if len(report.Checks) != 3 {
-			t.Fatalf("expected 3 checks, got %+v", report.Checks)
+		if len(report.Checks) != 4 {
+			t.Fatalf("expected 4 checks, got %+v", report.Checks)
 		}
-		if report.Checks[2].Name != CheckMiseInstall || report.Checks[2].Passed {
-			t.Fatalf("unexpected check[2]: %+v", report.Checks[2])
+		if report.Checks[3].Name != CheckMiseInstall || report.Checks[3].Passed {
+			t.Fatalf("unexpected check[3]: %+v", report.Checks[3])
 		}
-		if strings.Contains(report.Checks[2].Message, "secret123") {
-			t.Errorf("secret leaked in message: %q", report.Checks[2].Message)
+		if strings.Contains(report.Checks[3].Message, "secret123") {
+			t.Errorf("secret leaked in message: %q", report.Checks[3].Message)
 		}
-		if report.Checks[2].Hint == "" {
+		if report.Checks[3].Hint == "" {
 			t.Error("expected hint for mise_install failure")
 		}
 	})
@@ -249,7 +255,7 @@ func TestDoctorRun_PrerequisiteFailuresStopCascading(t *testing.T) {
 		if report.OK {
 			t.Fatal("expected OK=false")
 		}
-		if len(report.Checks) != 4 || report.Checks[3].Name != CheckRequiredTasks || report.Checks[3].Passed {
+		if len(report.Checks) != 5 || report.Checks[4].Name != CheckRequiredTasks || report.Checks[4].Passed {
 			t.Fatalf("unexpected checks: %+v", report.Checks)
 		}
 	})
@@ -428,4 +434,14 @@ func checksByName(checks []Check) map[string]Check {
 		out[c.Name] = c
 	}
 	return out
+}
+
+func TestRemoteStatusSummaryPreservesWarnings(t *testing.T) {
+	got := summarizeRemoteStatus(misex.RemoteStatusResult{
+		Warnings:    []string{"warning: remote status unavailable"},
+		LiveWebsite: &misex.RemoteEnvironmentStatus{Branch: "main"},
+	})
+	if !strings.Contains(got, "warning: remote status unavailable") || strings.Contains(got, "deployed") {
+		t.Fatalf("ambiguous remote status summary %q", got)
+	}
 }
