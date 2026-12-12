@@ -48,13 +48,17 @@ func (a *App) publish(ctx context.Context, r *deploymentReport, dir string, conf
 	if err != nil {
 		return err
 	}
+	intent, err := a.approvePublish(ctx, w, p)
+	if err != nil {
+		return err
+	}
 	if err := w.revalidatePublish(ctx, p); err != nil {
 		return err
 	}
-	return w.applyPublish(ctx, r, p, timeout)
+	return w.applyPublish(ctx, r, p, intent, timeout)
 }
 
-func (w *lockedWorkspace) applyPublish(ctx context.Context, r *deploymentReport, p *publishPlan, timeout time.Duration) (err error) {
+func (w *lockedWorkspace) applyPublish(ctx context.Context, r *deploymentReport, p *publishPlan, intent string, timeout time.Duration) (err error) {
 	checkout, err := w.git.SwitchForPublish(ctx, w.root, p.source, p.BaseRevision)
 	undo := true
 	defer func() {
@@ -79,7 +83,7 @@ func (w *lockedWorkspace) applyPublish(ctx context.Context, r *deploymentReport,
 	}
 
 	if p.BaseRevision != p.Revision {
-		r.Push, err = w.git.Push(ctx, w.root, checkout.Live, false)
+		r.Push, err = w.git.PushPublication(ctx, w.root, checkout.Live, p.dash.Raw, intent)
 		if err != nil {
 			undo, err = w.reconcilePublish(ctx, r, p, err)
 			return err
@@ -96,6 +100,7 @@ func (w *lockedWorkspace) applyPublish(ctx context.Context, r *deploymentReport,
 
 	result, err := w.mise.RunDeploy(ctx, w.root, misex.DeployOptions{
 		Revision: p.Revision, Branch: p.TargetBranch, Environment: "live", Timeout: timeout,
+		TargetURL: p.TargetURL, PublishIntent: intent,
 	})
 	if err == nil && canonicalLiveURL(result.URL) != p.TargetURL {
 		err = NewError(misex.CodeDeployUnverified, "The published address did not match the reviewed Live Website.")

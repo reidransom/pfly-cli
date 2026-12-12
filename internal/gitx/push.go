@@ -2,6 +2,7 @@ package gitx
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/reidransom/pfly-cli/internal/execx"
@@ -15,25 +16,38 @@ const (
 	PushUnknown      = "unknown"
 )
 
-// CheckPushDestination compares effective URLs byte-for-byte, including Git's
+// PushDestination compares effective URLs byte-for-byte, including Git's
 // insteadOf and pushInsteadOf rewrites. Never echo either URL in diagnostics.
-func (c *Client) CheckPushDestination(ctx context.Context, dir string) error {
+func (c *Client) PushDestination(ctx context.Context, dir string) (string, error) {
 	fetch, err := c.execGit(ctx, dir, "remote", "get-url", "--all", "origin")
 	if err != nil {
-		return newError(CodeNoOrigin, ErrNoOrigin, "Cannot read the origin repository.", "")
+		return "", newError(CodeNoOrigin, ErrNoOrigin, "Cannot read the origin repository.", "")
 	}
 	push, err := c.execGit(ctx, dir, "remote", "get-url", "--push", "--all", "origin")
 	dest := strings.TrimSuffix(fetch.Stdout, "\n")
 	if err != nil || dest == "" || strings.ContainsAny(dest, "\r\n") || push.Stdout != fetch.Stdout {
-		return newError(CodePushDestination, ErrPushDestination, "Configure a single matching fetch and push URL for origin.", "")
+		return "", newError(CodePushDestination, ErrPushDestination, "Configure a single matching fetch and push URL for origin.", "")
 	}
-	return nil
+	return dest, nil
 }
 
 // Push sends only the expected checked-out commit to the same branch on origin.
 // A caller publishing main must have confirmed the plan and switched to main.
 // A tracking failure after a successful push preserves the push outcome.
 func (c *Client) Push(ctx context.Context, dir string, expected Snapshot, track bool) (string, error) {
+	return c.push(ctx, dir, expected, track, "", "")
+}
+
+// PushPublication confines a one-time approval to the reviewed live push.
+// Other providers and full publish sessions need no additional header.
+func (c *Client) PushPublication(ctx context.Context, dir string, expected Snapshot, repository, intent string) (string, error) {
+	if expected.Branch != DefaultLiveBranch || (intent != "" && repository == "") {
+		return PushNotAttempted, workspaceChanged()
+	}
+	return c.push(ctx, dir, expected, false, repository, intent)
+}
+
+func (c *Client) push(ctx context.Context, dir string, expected Snapshot, track bool, repository, intent string) (string, error) {
 	if err := expected.requireWritable(true); err != nil {
 		return PushNotAttempted, err
 	}
@@ -54,15 +68,31 @@ func (c *Client) Push(ctx context.Context, dir string, expected Snapshot, track 
 	if current.Origin != expected.Origin || current.Branch != expected.Branch || current.Revision != expected.Revision {
 		return PushNotAttempted, newError(CodeWorkspaceChanged, ErrWorkspaceChanged, "The repository, branch or revision changed before the push.", "")
 	}
-	if err := c.CheckPushDestination(ctx, dir); err != nil {
+	dest, err := c.PushDestination(ctx, dir)
+	if err != nil {
 		return PushNotAttempted, err
 	}
+	if repository != "" && dest != repository {
+		return PushNotAttempted, workspaceChanged()
+	}
 	refspec := expected.Revision + ":refs/heads/" + expected.Branch
-	res, err := c.runner.Run(ctx, execx.Spec{
+	spec := execx.Spec{
 		Name: c.gitPath, Dir: dir, Env: c.env, ExtraEnv: []string{"LC_ALL=C"},
 		Args: []string{"-c", "remote.origin.mirror=false", "push", "--porcelain", "--no-follow-tags",
 			"--recurse-submodules=no", "origin", refspec},
-	})
+	}
+	if intent != "" {
+		// Keep the value out of argv, config files, redirects and Git traces.
+		spec.Env = slices.DeleteFunc(slices.Clone(c.env), func(entry string) bool {
+			return strings.HasPrefix(entry, "GIT_TRACE") || strings.HasPrefix(entry, "GIT_CURL_VERBOSE=")
+		})
+		spec.ExtraEnv = append(spec.ExtraEnv, "PFLY_GIT_HEADER=X-R2ware-Publish-Intent: "+intent)
+		spec.Args = append([]string{
+			"--config-env=http." + repository + ".extraHeader=PFLY_GIT_HEADER",
+			"-c", "http." + repository + ".followRedirects=false",
+		}, spec.Args...)
+	}
+	res, err := c.runner.Run(ctx, spec)
 	state, err := pushOutcome(refspec, res, err)
 	if err != nil || !track {
 		return state, err

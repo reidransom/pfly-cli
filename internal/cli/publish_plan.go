@@ -23,6 +23,7 @@ type publishPlan struct {
 	TargetBranch string `json:"target_branch"`
 	TargetURL    string `json:"target_url"`
 
+	dash   gitx.RepoTarget
 	source gitx.Snapshot // Original checkout and local main for safe application and recovery.
 }
 
@@ -73,8 +74,16 @@ func (w *lockedWorkspace) planPublish(ctx context.Context, r *deploymentReport, 
 	if err := w.git.CheckMainAvailable(ctx, w.root); err != nil {
 		return nil, err
 	}
-	if err := w.git.CheckPushDestination(ctx, w.root); err != nil {
+	dest, err := w.git.PushDestination(ctx, w.root)
+	if err != nil {
 		return nil, err
+	}
+	dash, err := dashPublishTarget(dest)
+	if err != nil {
+		return nil, err
+	}
+	if (dash.Origin != "" && gitx.NormalizeRepoURL(dest) != s.Origin) || (approved != nil && dash.Raw != approved.dash.Raw) {
+		return nil, approvalStale()
 	}
 	heads, err := w.git.Fetch(ctx, w.root, gitx.DefaultLiveBranch)
 	if err != nil {
@@ -119,7 +128,7 @@ func (w *lockedWorkspace) planPublish(ctx context.Context, r *deploymentReport, 
 
 	p := &publishPlan{
 		SourceBranch: s.Branch, Revision: s.Revision, Subject: output.RedactWithSecrets(subject, token),
-		BaseRevision: heads.Main, TargetBranch: gitx.DefaultLiveBranch, TargetURL: target, source: s,
+		BaseRevision: heads.Main, TargetBranch: gitx.DefaultLiveBranch, TargetURL: target, source: s, dash: dash,
 	}
 	p.PlanID = p.digest()
 	if approved != nil && approved.PlanID != p.PlanID {

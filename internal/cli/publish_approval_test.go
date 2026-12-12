@@ -1,0 +1,200 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/reidransom/pfly-cli/internal/auth"
+	"github.com/reidransom/pfly-cli/internal/execx"
+	"github.com/reidransom/pfly-cli/internal/gitx"
+	"github.com/reidransom/pfly-cli/internal/misex"
+)
+
+const (
+	dashSite = "https://team.r2ware.dev/git/site.git"
+	firstID  = "32317240-4c86-4a90-beb2-b2d5edf55617"
+	retryID  = "32317240-4c86-4a90-beb2-b2d5edf55618"
+)
+
+func TestDashPublishTarget(t *testing.T) {
+	for _, dest := range []string{"site", "https://example.org/git/site.git", "https://r2ware.dev.example.org/git/site.git", "http://r2ware.dev/git/site.git", "git@r2ware.dev:git/site.git", "/repo.git"} {
+		if target, err := dashPublishTarget(dest); err != nil || target.Origin != "" {
+			t.Fatalf("unexpected approval for %s", dest)
+		}
+	}
+	for _, dest := range []string{dashSite + "/", dashSite + "?query", dashSite + "#fragment", "https://me@r2ware.dev/git/site.git", "https://r2ware.dev/git/site", "https://r2ware.dev/git/%73ite.git", "https://r2ware.dev/x/../git/site.git", "https://r2ware.dev/git//site.git", "https://r2ware.dev/git/example.org.git"} {
+		if _, err := dashPublishTarget(dest); err == nil {
+			t.Fatalf("accepted %s", dest)
+		}
+	}
+}
+
+// Exercise real Git and mise against a local bare origin. Substitute the Dash
+// URL only when pFly inspects it, so no test command can contact Dash.
+type approvalRunner struct {
+	execx.Runner
+	f                                        *shareFixture
+	mode, intent                             string
+	plan                                     *publishPlan
+	approvals, switches, pushes, deployments int
+}
+
+func (r *approvalRunner) LookPath(name string) (string, error) {
+	if name == "git-credential-r2ware" {
+		return "/bin/helper", nil
+	}
+	return r.Runner.LookPath(name)
+}
+
+func (r *approvalRunner) Run(ctx context.Context, spec execx.Spec) (execx.Result, error) {
+	t := r.f.t
+	args := spec.Args
+	env := execx.MergeEnv(spec.Env, spec.ExtraEnv...)
+	joined := strings.Join(args, " ")
+	if strings.Contains(joined, firstID) || strings.Contains(joined, retryID) || strings.Contains(strings.Join(env, " "), "inherited-example") {
+		t.Fatalf("unexpected material for %s", joined)
+	}
+	header, wantID, wantURL := "", "", ""
+	if slices.Contains(args, "push") {
+		r.pushes++
+		if r.intent != "" {
+			header = "X-R2ware-Publish-Intent: " + r.intent
+			if !slices.Contains(args, "--config-env=http."+dashSite+".extraHeader=PFLY_GIT_HEADER") || !slices.Contains(args, "http."+dashSite+".followRedirects=false") {
+				t.Fatalf("missing URL scope: %s", joined)
+			}
+		}
+	}
+	if slices.Contains(args, "deploy") {
+		r.deployments++
+		wantID, wantURL = r.intent, r.plan.TargetURL
+		if wantID != "" {
+			_, _ = io.WriteString(spec.StderrWriter, "progress "+wantID+"\n")
+		}
+	}
+	for key, want := range map[string]string{"PFLY_GIT_HEADER": header, "R2WARE_PUBLISH_INTENT": wantID, "PFLY_TARGET_URL": wantURL} {
+		if got, ok := execx.EnvValue(env, key); got != want || ok != (want != "") {
+			t.Fatalf("incorrect %s for %s", key, joined)
+		}
+	}
+	if spec.Name == "/bin/helper" {
+		r.approvals++
+		if r.plan == nil || r.mode == "ordinary" || r.switches != 0 || r.pushes != 0 || r.deployments != 0 {
+			t.Fatal("helper called out of order")
+		}
+		raw, err := io.ReadAll(spec.Stdin)
+		want, _ := json.Marshal(auth.PublishRequest{RepositoryPath: "/git/site.git", TargetBranch: "main", OldOID: r.plan.BaseRevision, NewOID: r.plan.Revision, TargetURL: r.plan.TargetURL})
+		if headless, _ := execx.EnvValue(env, "R2WARE_GIT_NO_BROWSER"); headless != "1" || joined != "approve-publish --json https://team.r2ware.dev" || err != nil || string(raw) != string(want) {
+			t.Fatalf("unexpected helper request: %s %s", joined, raw)
+		}
+		_, _ = io.WriteString(spec.StderrWriter, "secret-example\n")
+		switch r.mode {
+		case "malformed":
+			return execx.Result{Stdout: `{"mode":"publish","secret":"secret-example"}`}, nil
+		case "denied":
+			return execx.Result{Stderr: "r2ware: live publication denied\n", ExitCode: 1}, nil
+		case "changed base":
+			r.f.git("push", "origin", "HEAD:refs/heads/main")
+		case "stale":
+			r.f.git("commit", "--allow-empty", "-m", "changed while waiting")
+		}
+		if r.intent == "" {
+			return execx.Result{Stdout: `{"mode":"publish"}`}, nil
+		}
+		return execx.Result{Stdout: `{"mode":"once","intent_id":"` + r.intent + `"}`}, nil
+	}
+	if slices.Contains(args, "switch") {
+		r.switches++
+		if r.mode != "ordinary" && r.approvals != 1 {
+			t.Fatal("switched before approval")
+		}
+	}
+	res, err := r.Runner.Run(ctx, spec)
+	if err == nil && r.mode != "ordinary" && slices.Contains(args, "get-url") {
+		res.Stdout = dashSite + "\n"
+	}
+	return res, err
+}
+
+func (r *approvalRunner) publish(want string) deploymentReport {
+	t := r.f.t
+	t.Helper()
+	a, out, diag := newIsolatedApp(r.f.env, r.f.dir, &spyBrowser{}, &spyAuthService{})
+	r.Runner = a.Runner
+	a.Runner = r
+	args := []string{"publish", "--json", "--verbose"}
+	if r.plan != nil {
+		args = append(args, "--confirm", r.plan.PlanID)
+	}
+	code := ExecuteCommand(NewRootCommand(a), a, args)
+	var got deploymentReport
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil || (code == 0) != (want == "") || (got.Error == nil) != (want == "") || got.Error != nil && got.Error.Code != want {
+		t.Fatalf("want %q, got %s %s", want, out, diag)
+	}
+	output := out.String() + diag.String() + r.f.git("config", "--list")
+	for _, secret := range []string{firstID, retryID, "secret-example", "X-R2ware-Publish-Intent"} {
+		if strings.Contains(output, secret) {
+			t.Fatal("unexpected approval material in output or config")
+		}
+	}
+	return got
+}
+
+func TestPublishApproval(t *testing.T) {
+	for _, tc := range []struct{ mode, id, code string }{
+		{"ordinary", "", ""}, {"full", "", ""}, {"denied", "", "approval_denied"}, {"malformed", "", "approval_unavailable"},
+		{"changed base", firstID, "approval_stale"}, {"stale", firstID, "approval_stale"}, {"once", firstID, misex.CodeDeployFailed},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			t.Parallel()
+			f := publishFixture(t)
+			f.env = execx.MergeEnv(f.env, "R2WARE_PUBLISH_INTENT=inherited-example", "PFLY_TARGET_URL=inherited-example", "PFLY_GIT_HEADER=inherited-example")
+			state, _ := execx.EnvValue(f.env, "XDG_STATE_HOME")
+			storePath, _ := auth.StorePath("", state)
+			if err := auth.NewStore(storePath).Upsert("https://team.r2ware.dev", auth.Account{Scope: auth.ScopePreview}); err != nil {
+				t.Fatal(err)
+			}
+			before, _ := os.ReadFile(storePath)
+			defer func() {
+				if after, err := os.ReadFile(storePath); err != nil || string(before) != string(after) {
+					t.Error("changed account state")
+				}
+			}()
+			r := &approvalRunner{f: f, mode: tc.mode, intent: tc.id}
+			r.plan = r.publish("authorization_required").Plan
+			if tc.mode == "once" {
+				f.env = execx.MergeEnv(f.env, "SHARE_MODE=failed")
+			}
+			got := r.publish(tc.code)
+			if tc.code != "" && tc.mode != "once" {
+				if r.approvals != 1 || r.switches+r.pushes+r.deployments != 0 || got.Push != gitx.PushNotAttempted {
+					t.Fatal("premature write")
+				}
+				tip := f.base
+				if tc.mode == "changed base" {
+					tip = r.plan.Revision
+				}
+				f.checkPublished(f.base, tip, "draft", 0)
+				return
+			}
+			if got.Push != gitx.PushUpdated || r.pushes != 1 || r.deployments != 1 {
+				t.Fatalf("unexpected result %+v", got)
+			}
+			f.checkPublished(r.plan.Revision, r.plan.Revision, "draft", 1)
+			if tc.mode == "once" {
+				f.env = execx.MergeEnv(f.env, "SHARE_MODE=")
+				retry := &approvalRunner{f: f, mode: tc.mode, intent: retryID}
+				retry.plan = retry.publish("authorization_required").Plan
+				got = retry.publish("")
+				if got.Push != gitx.PushUpToDate || retry.approvals != 1 || retry.pushes != 0 || retry.deployments != 1 || retry.plan.BaseRevision != r.plan.Revision {
+					t.Fatalf("unexpected retry %+v", got)
+				}
+				f.checkPublished(r.plan.Revision, r.plan.Revision, "draft", 2)
+			}
+		})
+	}
+}

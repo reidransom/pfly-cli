@@ -14,6 +14,7 @@ import (
 
 // Spec describes an external command invocation.
 type Spec struct {
+	CancelGrace  time.Duration // Allow SIGTERM cleanup before forced cancellation. Zero kills immediately.
 	Name         string
 	Args         []string
 	Dir          string
@@ -80,10 +81,15 @@ func (r *OSRunner) Run(ctx context.Context, spec Spec) (Result, error) {
 	// Git and mise may spawn helpers that keep the output pipes open. Kill
 	// their group on cancellation, never on a successful preview launch.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error {
-		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-	}
+	signal := syscall.SIGKILL
 	cmd.WaitDelay = time.Second
+	if spec.CancelGrace > 0 {
+		signal = syscall.SIGTERM
+		cmd.WaitDelay = spec.CancelGrace
+	}
+	cmd.Cancel = func() error {
+		return syscall.Kill(-cmd.Process.Pid, signal)
+	}
 	cmd.Dir = spec.Dir
 	cmd.Env = env
 	if spec.Stdin != nil {
@@ -96,9 +102,9 @@ func (r *OSRunner) Run(ctx context.Context, spec Spec) (Result, error) {
 	cmd.Stderr = stderrBuf.tee(spec.StderrWriter)
 
 	err := cmd.Run()
-	if errors.Is(err, exec.ErrWaitDelay) {
+	if errors.Is(err, exec.ErrWaitDelay) || (spec.CancelGrace > 0 && ctx.Err() != nil && cmd.Process != nil) {
 		// The launcher exited but a child still owns its pipes.
-		_ = cmd.Cancel()
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
 	res := Result{
 		Stdout:          stdoutBuf.buf.String(),

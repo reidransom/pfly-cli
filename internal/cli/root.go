@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -101,13 +102,19 @@ func (a *App) NoBrowser() bool {
 }
 
 func (a *App) baseEnv() []string {
+	var env []string
 	if a.Environ != nil {
-		return a.Environ()
+		env = a.Environ()
+	} else if osRunner, ok := a.Runner.(*execx.OSRunner); ok && osRunner != nil && osRunner.BaseEnv != nil {
+		env = osRunner.BaseEnv
+	} else {
+		env = os.Environ()
 	}
-	if osRunner, ok := a.Runner.(*execx.OSRunner); ok && osRunner != nil && osRunner.BaseEnv != nil {
-		return osRunner.BaseEnv
-	}
-	return os.Environ()
+	// Only a freshly confirmed publication may supply these values.
+	return slices.DeleteFunc(slices.Clone(env), func(entry string) bool {
+		return strings.HasPrefix(entry, "R2WARE_PUBLISH_INTENT=") ||
+			strings.HasPrefix(entry, "PFLY_GIT_HEADER=") || strings.HasPrefix(entry, "PFLY_TARGET_URL=")
+	})
 }
 
 func (a *App) newBootstrapper() *bootstrap.Bootstrapper {

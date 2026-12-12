@@ -17,7 +17,7 @@ func (c *Client) SaveWorkingVersion(ctx context.Context, dir string, start Snaps
 	if err := start.RequireWorkingBranch(false); err != nil {
 		return start, false, err
 	}
-	if err := c.CheckPushDestination(ctx, dir); err != nil {
+	if _, err := c.PushDestination(ctx, dir); err != nil {
 		return start, false, err
 	}
 	// Check the advertised default before staging, even when origin/HEAD is stale.
