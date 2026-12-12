@@ -125,7 +125,7 @@ func (c *Client) CheckRootMiseTOML(repoRoot string) (string, error) {
 	cleanRoot := filepath.Clean(trimmed)
 	miseTOML := filepath.Join(cleanRoot, "mise.toml")
 
-	info, err := os.Stat(miseTOML)
+	info, err := os.Lstat(miseTOML)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return "", newError(CodeMissingMiseTOML, ErrMissingMiseTOML,
