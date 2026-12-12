@@ -193,6 +193,7 @@ func NewRootCommand(app *App) *cobra.Command {
 		newStatusCommand(app),
 		newSyncCommand(app),
 		newShareCommand(app),
+		newPublishCommand(app),
 		newDoctorCommand(app),
 	)
 
