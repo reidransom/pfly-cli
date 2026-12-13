@@ -177,6 +177,7 @@ func NewRootCommand(app *App) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:           "pfly",
 		Short:         "Manage your website workspace and Local Preview",
+		Version:       ResolvedVersion(),
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		PersistentPreRun: func(_ *cobra.Command, _ []string) {
@@ -186,6 +187,9 @@ func NewRootCommand(app *App) *cobra.Command {
 			return cmd.Help()
 		},
 	}
+
+	// Register --version without -v so -v stays reserved for --verbose.
+	cmd.Flags().Bool("version", false, "Print version for pfly")
 
 	pf := cmd.PersistentFlags()
 	pf.BoolVar(&app.Flags.JSON, "json", false, "Output structured JSON to stdout")

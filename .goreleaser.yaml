@@ -1,0 +1,84 @@
+version: 2
+project_name: pfly
+
+release:
+  github:
+    owner: reidransom
+    name: pfly-cli
+  prerelease: auto
+
+before:
+  hooks:
+    - go mod tidy
+    - go test ./...
+
+builds:
+  - id: pfly
+    main: ./cmd/pfly
+    binary: pfly
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - darwin
+      - linux
+    goarch:
+      - amd64
+      - arm64
+      - arm
+      - riscv64
+    goarm:
+      - "6"
+      - "7"
+    ignore:
+      - goos: darwin
+        goarch: arm
+      - goos: darwin
+        goarch: riscv64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X github.com/reidransom/pfly-cli/internal/cli.Version={{ .Version }}
+
+archives:
+  - id: default
+    ids:
+      - pfly
+    formats:
+      - tar.gz
+    # Keep install.sh's OS/arch mapping aligned with this template.
+    name_template: >-
+      {{ .ProjectName }}-{{ .Os }}-{{ .Arch }}
+      {{- if .Arm }}v{{ .Arm }}{{ end }}
+    files:
+      - none*
+
+checksum:
+  name_template: checksums.txt
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-next"
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - '^docs:'
+
+homebrew_casks:
+  - name: pfly
+    ids:
+      - default
+    repository:
+      owner: reidransom
+      name: homebrew-tap
+      branch: main
+      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
+    url:
+      template: "https://github.com/reidransom/pfly-cli/releases/download/{{ .Tag }}/{{ .ArtifactName }}"
+    homepage: "https://github.com/reidransom/pfly-cli"
+    description: "Edit your website locally, share previews for feedback, and publish when you're ready"
+    binaries:
+      - pfly
+    commit_author:
+      name: goreleaserbot
+      email: bot@goreleaser.com

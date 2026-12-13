@@ -214,3 +214,29 @@ func TestExecuteErrorPropagationAndJSONEnvelope(t *testing.T) {
 		}
 	})
 }
+
+func TestVersionFlagDoesNotConflictWithVerbose(t *testing.T) {
+	orig := Version
+	Version = "1.2.3"
+	t.Cleanup(func() { Version = orig })
+
+	var stdout, stderr bytes.Buffer
+	app := &App{
+		Stdout: &stdout,
+		Stderr: &stderr,
+		Getenv: func(string) string { return "" },
+	}
+	root := NewRootCommand(app)
+
+	if root.Flags().ShorthandLookup("v") != nil {
+		t.Fatalf("local flags should not claim -v shorthand")
+	}
+
+	code := ExecuteCommand(root, app, []string{"--version"})
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0 (stderr=%q)", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "1.2.3") {
+		t.Fatalf("stdout = %q, want version 1.2.3", stdout.String())
+	}
+}
