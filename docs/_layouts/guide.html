@@ -11,26 +11,11 @@
   </head>
   <body id="top">
     <a class="skip" href="#guide">Skip to guide</a>
-    <header>
-      <div class="wrap bar">
-        <a class="brand" href="#top">
-          <img src="assets/paper-dragon-icon.png" width="46" height="46" alt="">
-          pFly <span>Docs</span>
-        </a>
-        <nav aria-label="Reference">
-          <a href="#environments">Environments</a>
-          <a href="#ai-agents">AI agents</a>
-          <a href="#developer-setup">Developer setup</a>
-        </nav>
-      </div>
-    </header>
+    {% include header.html %}
     <main>
-      <div class="wrap intro">
-        <div>
-          <h1><img src="assets/favicon.svg" width="64" height="64" alt="">{{ page.title | escape }}</h1>
-          <p>{{ page.description | escape }}</p>
-        </div>
-        {% include workflow.html %}
+      <div class="wrap page-head">
+        <h1>{{ page.title | escape }}</h1>
+        <p>{{ page.description | escape }}</p>
       </div>
       <div class="wrap reading">
         <nav aria-label="On this page" class="contents">

@@ -38,16 +38,56 @@ header { border-bottom: 1px solid var(--line); }
 
 .intro {
   display: grid;
-  grid-template-columns: 1.3fr 1fr;
-  gap: 6%;
+  grid-template-columns: 1.35fr 1fr;
+  gap: 5%;
   align-items: center;
   border-bottom: 1px solid var(--line);
   padding-block: 3.5rem;
 }
+.intro > * { min-width: 0; }
 h1, h2, strong { color: var(--white); }
 h1 { display: flex; align-items: center; gap: .35em; font-size: clamp(2.65rem, 5.1vw, 4.25rem); letter-spacing: -.06em; line-height: 1.1; }
 h1 img { width: 1em; height: 1em; }
-.intro p { margin-top: 1.15rem; font-size: clamp(1.05rem, 1.5vw, 1.26rem); max-width: 46ch; line-height: 1.6; }
+.intro > div > p, .page-head p { margin-top: 1.15rem; font-size: clamp(1.05rem, 1.5vw, 1.26rem); max-width: 46ch; line-height: 1.6; }
+.install-box { margin-top: 1.75rem; max-width: 39rem; }
+.install-tabs { display: flex; flex-wrap: wrap; gap: .35rem; margin-bottom: .55rem; }
+.install-tabs button {
+  border-color: transparent;
+  padding: .3rem .65rem;
+  font-size: .82rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+.install-tabs button[aria-selected="true"] {
+  color: var(--white);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--night));
+  background: color-mix(in srgb, var(--accent) 12%, var(--night));
+}
+.install-panel pre { padding: .85rem 1.05rem; }
+.install-panel pre code { font-size: .86rem; overflow-wrap: anywhere; }
+.install-note { margin-top: .55rem; font-size: .88rem; color: var(--muted); line-height: 1.55; }
+.install-note a { color: var(--accent); text-decoration: underline; text-underline-offset: .2em; }
+.actions { display: flex; flex-wrap: wrap; gap: .9rem; margin-top: 1.6rem; }
+.cta {
+  display: inline-flex;
+  align-items: center;
+  padding: .65rem 1.15rem;
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--night));
+  border-radius: .6rem;
+  background: color-mix(in srgb, var(--accent) 10%, var(--night));
+  color: var(--white);
+  font-weight: 600;
+  font-size: .95rem;
+}
+.cta.secondary {
+  border-color: #374258;
+  background: transparent;
+  color: var(--muted);
+}
+.cta:hover, .cta:focus-visible { border-color: var(--accent); color: var(--accent); }
+.page-head { border-bottom: 1px solid var(--line); padding-block: 2.5rem; }
+.page-head h1 { font-size: clamp(2.1rem, 3.8vw, 3rem); }
+.landing { padding-block: 3rem 5rem; }
 
 .workflow {
   --axis: 2.5rem;
@@ -151,6 +191,7 @@ pre {
 pre code { white-space: pre-wrap; color: var(--white); min-width: 0; }
 pre code::before { content: "$ "; color: var(--accent); }
 button {
+  flex-shrink: 0;
   background: transparent;
   color: var(--muted);
   border: 1px solid #40506a;
@@ -174,7 +215,7 @@ footer { padding-block: 1.6rem; border-top: 1px solid var(--line); text-align: r
   .intro { grid-template-columns: 1fr; padding-block: 2rem; gap: 1.75rem; }
   .workflow { --axis: 2rem; }
   h1 { font-size: clamp(2rem, 9.5vw, 2.7rem); }
-  .intro p { margin-top: .8rem; }
+  .intro > div > p { margin-top: .8rem; }
   h2 { font-size: 1.55rem; }
   article { font-size: 1rem; }
   pre { padding: .8rem; }

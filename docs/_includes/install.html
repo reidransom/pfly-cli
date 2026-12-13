@@ -1,0 +1,24 @@
+<div class="install-box" data-install-tabs>
+  <div class="install-tabs" role="tablist" aria-label="Install methods">
+    <button type="button" role="tab" id="tab-shell" aria-selected="true" aria-controls="panel-shell">Install script</button>
+    <button type="button" role="tab" id="tab-homebrew" aria-selected="false" aria-controls="panel-homebrew" tabindex="-1">Homebrew</button>
+    <button type="button" role="tab" id="tab-mise" aria-selected="false" aria-controls="panel-mise" tabindex="-1">mise</button>
+    <button type="button" role="tab" id="tab-go" aria-selected="false" aria-controls="panel-go" tabindex="-1">Go</button>
+  </div>
+  <div class="install-panel" role="tabpanel" id="panel-shell" aria-labelledby="tab-shell">
+    <pre><code>curl -fsSL https://raw.githubusercontent.com/reidransom/pfly-cli/main/install.sh | sh</code></pre>
+    <p class="install-note">macOS &amp; Linux · installs <code>pfly</code> into <code>~/.local/bin</code>; <code>pfly open</code> bootstraps <code>mise</code> and <code>git</code> automatically.</p>
+  </div>
+  <div class="install-panel" role="tabpanel" id="panel-homebrew" aria-labelledby="tab-homebrew" hidden>
+    <pre><code>brew install reidransom/tap/pfly</code></pre>
+    <p class="install-note">macOS &amp; Linux via <a href="https://github.com/reidransom/homebrew-tap">reidransom/homebrew-tap</a>.</p>
+  </div>
+  <div class="install-panel" role="tabpanel" id="panel-mise" aria-labelledby="tab-mise" hidden>
+    <pre><code>mise use -g github:reidransom/pfly-cli</code></pre>
+    <p class="install-note">Installs the latest GitHub release with <a href="https://mise.jdx.dev/">mise</a>.</p>
+  </div>
+  <div class="install-panel" role="tabpanel" id="panel-go" aria-labelledby="tab-go" hidden>
+    <pre><code>go install github.com/reidransom/pfly-cli/cmd/pfly@latest</code></pre>
+    <p class="install-note">Builds from source; requires Go 1.24 or newer.</p>
+  </div>
+</div>
