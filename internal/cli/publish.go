@@ -11,30 +11,27 @@ import (
 )
 
 func newPublishCommand(app *App) *cobra.Command {
-	var dir, confirm string
+	var dir string
+	var confirm bool
 	var timeout time.Duration
 	cmd := &cobra.Command{
 		Use:   "publish",
 		Short: "Publish a reviewed working version to the Live Website",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			var revision *string
-			if cmd.Flags().Changed("confirm") {
-				revision = &confirm
-			}
 			r := newDeploymentReport()
 			r.Branch = gitx.DefaultLiveBranch
-			err := app.publish(cmd.Context(), &r, dir, revision, timeout)
+			err := app.publish(cmd.Context(), &r, dir, confirm, timeout)
 			return r.render(app.Printer, "publish", err)
 		},
 	}
 	cmd.Flags().StringVar(&dir, "dir", "", "Path inside your website workspace")
-	cmd.Flags().StringVar(&confirm, "confirm", "", "Publish the reviewed revision by its full commit SHA")
+	cmd.Flags().BoolVar(&confirm, "confirm", false, "Publish the pending reviewed plan")
 	cmd.Flags().DurationVar(&timeout, "timeout", misex.DefaultDeployTimeout, "Maximum time to publish the Live Website")
 	return cmd
 }
 
-func (a *App) publish(ctx context.Context, r *deploymentReport, dir string, confirm *string, timeout time.Duration) error {
+func (a *App) publish(ctx context.Context, r *deploymentReport, dir string, confirm bool, timeout time.Duration) error {
 	if timeout <= 0 {
 		return NewError("invalid_timeout", "Timeout must be greater than zero.")
 	}
