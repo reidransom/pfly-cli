@@ -130,12 +130,11 @@ func (w *website) open() string {
 	return filepath.Join(parent, "website")
 }
 
-func (w *website) reviewedRevision(dir string) string {
+func (w *website) reviewPublish(dir string) {
 	w.t.Helper()
 	p := w.run(dir, "authorization_required", "publish").section(w.t, "plan")
 	p.check(w.t, result{"target_branch": "main", "target_url": liveURL, "source_branch": "preview",
 		"revision": w.git(dir, "rev-parse", "HEAD"), "base_revision": w.git(w.origin, "rev-parse", "main")})
-	return p["revision"].(string)
 }
 
 func (w *website) state(dir, main, preview string) {
@@ -189,17 +188,18 @@ func TestPhase2Lifecycle(t *testing.T) {
 	w.log("directory/preview/index.html", "<h1>New title</h1>\n")
 	w.run(b, "", "sync").check(t, result{"before": w.base, "after": rev, "changed": true})
 	w.state(b, w.base, rev)
-	previous := w.reviewedRevision(a)
+	w.reviewPublish(a)
 	w.log("attempts", "preview\n")
 	w.write(b, "index.md", "# Another title\n")
 	w.run(b, "", "share").check(t, result{"url": previewURL, "commit_created": true, "push": "updated"})
 	second := w.git(b, "rev-parse", "HEAD")
 	w.run(a, "", "sync").check(t, result{"after": second})
 	w.state(a, w.base, second)
-	w.run(a, "approval_stale", "publish", "--confirm", previous).check(t, result{"push": "not_attempted", "deploy": "not_attempted"})
+	w.run(a, "approval_stale", "publish", "--confirm").check(t, result{"push": "not_attempted", "deploy": "not_attempted"})
 	w.state(a, w.base, second)
 	w.log("attempts", "preview\npreview\n")
-	w.run(a, "", "publish", "--confirm", w.reviewedRevision(a)).check(t, result{"url": liveURL, "revision": second, "live_website_changed": true, "workspace_branch": "preview"})
+	w.reviewPublish(a)
+	w.run(a, "", "publish", "--confirm").check(t, result{"url": liveURL, "revision": second, "live_website_changed": true, "workspace_branch": "preview"})
 	status = w.run(a, "", "status")
 	status.check(t, result{"partial": false})
 	status.section(t, "git").check(t, result{"dirty": false, "revision": second, "branch": "preview"})
@@ -268,19 +268,21 @@ func TestPhase2Retry(t *testing.T) {
 	status.section(t, "local_preview").check(t, result{"running": true, "url": w.localURL})
 	w.run(dir, "live_target_unavailable", "publish")
 	w.remove(w.hosting, "offline")
-	reviewed := w.reviewedRevision(dir)
+	w.reviewPublish(dir)
 	w.write(w.origin, "hooks/pre-receive", "#!/bin/sh\necho 'permission denied password=fixture-secret' >&2\nexit 1\n")
-	w.run(dir, "access_denied", "publish", "--confirm", reviewed).check(t, result{"push": "rejected", "deploy": "not_attempted"})
+	w.run(dir, "access_denied", "publish", "--confirm").check(t, result{"push": "rejected", "deploy": "not_attempted"})
 	w.state(dir, w.base, rev)
 	w.log("attempts", "preview\npreview\n")
 	w.remove(w.origin, "hooks/pre-receive")
 	w.write(w.hosting, "deny", "")
-	w.run(dir, "deploy_failed", "publish", "--confirm", reviewed).check(t, result{"push": "updated", "deploy": "failed", "live_website_changed": nil})
+	w.reviewPublish(dir)
+	w.run(dir, "deploy_failed", "publish", "--confirm").check(t, result{"push": "updated", "deploy": "failed", "live_website_changed": nil})
 	w.state(dir, rev, rev)
 	w.run(dir, "", "status").section(t, "live_website").check(t, result{"deployed": false})
 	w.remove(w.hosting, "deny")
 	w.write(dir, ".git/hooks/pre-push", "#!/bin/sh\nexit 1\n")
-	w.run(dir, "", "publish", "--confirm", reviewed).check(t, result{"revision": rev, "push": "up_to_date", "url": liveURL})
+	w.reviewPublish(dir)
+	w.run(dir, "", "publish", "--confirm").check(t, result{"revision": rev, "push": "up_to_date", "url": liveURL})
 	w.state(dir, rev, rev)
 	w.log("releases", previewURL+" "+rev+"\n"+liveURL+" "+rev+"\n")
 }
@@ -343,13 +345,15 @@ exec sleep 20
 	w.state(dir, w.base, rev)
 	w.remove(w.hosting, "interrupt-status")
 	w.write(w.origin, "hooks/post-receive", interruptHook)
-	w.interrupt(dir, "push_interrupted", "publish", "--confirm", w.reviewedRevision(dir)).check(t, result{"push": "updated", "deploy": "not_attempted"})
+	w.reviewPublish(dir)
+	w.interrupt(dir, "push_interrupted", "publish", "--confirm").check(t, result{"push": "updated", "deploy": "not_attempted"})
 	w.state(dir, rev, rev)
 	w.log("attempts", "preview\n")
 	w.remove(w.origin, "hooks/post-receive")
 
 	w.write(w.hosting, "interrupt", "")
-	w.interrupt(dir, "deploy_unverified", "publish", "--confirm", w.reviewedRevision(dir)).check(t, result{"push": "up_to_date", "deploy": "unverified", "live_website_changed": nil})
+	w.reviewPublish(dir)
+	w.interrupt(dir, "deploy_unverified", "publish", "--confirm").check(t, result{"push": "up_to_date", "deploy": "unverified", "live_website_changed": nil})
 	w.state(dir, rev, rev)
 	w.run(dir, "", "status").section(t, "live_website").check(t, result{"deployed": true, "url": liveURL})
 	w.log("releases", previewURL+" "+rev+"\n"+liveURL+" "+rev+"\n")
@@ -364,7 +368,8 @@ func TestPhase2CleanupFailure(t *testing.T) {
 	w.write(dir, ".git/hooks/post-checkout", `#!/bin/sh
 if test "$(git branch --show-current)" = preview; then exit 1; fi
 `)
-	r := w.run(dir, "workspace_restore_failed", "publish", "--confirm", w.reviewedRevision(dir))
+	w.reviewPublish(dir)
+	r := w.run(dir, "workspace_restore_failed", "publish", "--confirm")
 	r.check(t, result{"url": liveURL, "deploy": "succeeded", "live_website_changed": true, "workspace_branch": "preview"})
 	if !strings.Contains(r["recovery"].(string), "Do not publish") {
 		t.Fatal(r)

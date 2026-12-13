@@ -102,31 +102,27 @@ below that message and check your changes on the public page.
 
 ### Publish with JSON
 
-An agent can handle the SHA for you. To review what will go live, ask
-pFly for the current revision and destination.
+Ask pFly to prepare a review.
 
 ```
 pfly publish --json
 ```
 
 The review command returns `authorization_required` with a nonzero exit
-status. Check the message in `plan.subject` and the live URL in
-`plan.target_url`. Keep the full commit SHA from `plan.revision` with that
-review. If you already have the approved SHA and know the destination,
-you can go straight to the deployment command.
+status. Present the proposed update in `plan.subject` and the live address
+in `plan.target_url`. pFly saves one pending review per worktree in its Git
+metadata. The review is valid for 30 minutes. A new review replaces the previous one.
 
-**After explicit approval, deploy the reviewed commit.** Replace
-`FULL_COMMIT_SHA` with the exact SHA you reviewed.
+After explicit approval, confirm from the same worktree.
 
 ```
-pfly publish --confirm "FULL_COMMIT_SHA" --json
+pfly publish --confirm --json
 ```
 
-pFly checks that the working version still matches that SHA. A short SHA
-or a branch name won’t work. The SHA identifies the commit only. Each run
-reads the current live address and the latest `main` revision, then checks
-both again after approval. If you change sites or hosting settings between
-commands, review the destination again.
+pFly checks that the working revision, live revision, and destination
+still match the review. Each confirmation attempt consumes the saved
+review. If you retry, prepare a fresh review and obtain approval again.
+Use a separate worktree for each independent publishing session.
 
 Complete any Dash browser approval and wait for the command to finish.
 Check for `"deploy": "succeeded"` and `"live_website_changed": true`.
@@ -166,12 +162,11 @@ changes to appear and when to stop for review.
 | “Bring in Sarah’s edits.” | Runs `pfly sync` |
 | “What’s live?” | Reads `pfly status --json` |
 | “Prepare this for publication.” | Runs `pfly publish --json` and shows you the plan |
-| “I approve this revision for that live URL. Publish it now.” | Passes the reviewed SHA to `pfly publish --confirm <commit-sha> --json`, checks the result, and returns the live URL |
+| “I approve this revision for that live URL. Publish it now.” | Runs `pfly publish --confirm --json` in the same workspace, checks the result, and returns the live URL |
 
 All commands support `--json`. The agent must show you the revision and
 destination and get your explicit approval before it runs the
-[deployment command](#publish-with-json). It should keep the SHA from
-that review so a later edit can’t silently replace the approved version.
+[deployment command](#publish-with-json) in the same worktree.
 
 ## Developer setup
 

@@ -42,7 +42,7 @@ func TestPublishPlanReview(t *testing.T) {
 	f.git("commit", "--allow-empty", "-m", "New title password=never-show")
 	revision := f.git("rev-parse", "HEAD")
 	r := newDeploymentReport()
-	p, err := a.reviewPublish(t.Context(), w, &r, nil)
+	p, err := a.reviewPublish(t.Context(), w, &r, false)
 	if p != nil || r.Plan == nil {
 		t.Fatalf("expected pending review, got %+v %v", p, err)
 	}
@@ -71,13 +71,8 @@ func TestPublishPlanReview(t *testing.T) {
 		t.Fatalf("unexpected plan %s", out)
 	}
 
-	for _, invalid := range []string{"", "yes", "HEAD", revision[:12], revision + " ", f.base, strings.Repeat("0", 64)} {
-		if err := a.confirmPublish(t.Context(), r.Plan, &invalid); err == nil || translateError(err, "", "").Code != "approval_stale" {
-			t.Fatalf("unexpected confirmation for %q: %v", invalid, err)
-		}
-	}
 	r = newDeploymentReport()
-	p, err = a.reviewPublish(t.Context(), w, &r, &revision)
+	p, err = a.reviewPublish(t.Context(), w, &r, true)
 	if err != nil || p.Revision != revision || r.Plan != nil {
 		t.Fatalf("confirmation failed: %+v %v", p, err)
 	}
@@ -209,7 +204,7 @@ func TestPublishPlanRedirectedInput(t *testing.T) {
 		a.Stdin = file
 		a.InitPrinter()
 		revision := strings.Repeat("a", 40)
-		err := a.confirmPublish(t.Context(), &publishPlan{Revision: revision}, nil)
+		err := a.confirmPublish(t.Context(), &publishPlan{Revision: revision})
 		if err == nil || translateError(err, "", "").Code != "authorization_required" ||
 			strings.Contains(diag.String(), "[y/N]") || !strings.Contains(diag.String(), revision) || strings.Contains(diag.String(), "Plan ID") {
 			t.Fatalf("unexpected confirmation: %s %v", diag, err)

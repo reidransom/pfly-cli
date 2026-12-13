@@ -19,8 +19,9 @@ type publishPlan struct {
 	TargetBranch string `json:"target_branch"`
 	TargetURL    string `json:"target_url"`
 
-	dash   gitx.RepoTarget
-	source gitx.Snapshot // Original checkout and local main for safe application and recovery.
+	destination string
+	dash        gitx.RepoTarget
+	source      gitx.Snapshot // Original checkout and local main for safe application and recovery.
 }
 
 func approvalStale() error {
@@ -29,13 +30,35 @@ func approvalStale() error {
 
 // reviewPublish and revalidatePublish run under the same writer lock as application.
 // Confirmation identifies the desired action. Hosting permission is checked separately.
-func (a *App) reviewPublish(ctx context.Context, w *lockedWorkspace, r *deploymentReport, confirm *string) (*publishPlan, error) {
+func (a *App) reviewPublish(ctx context.Context, w *lockedWorkspace, r *deploymentReport, confirm bool) (*publishPlan, error) {
+	var pending *pendingPublish
+	if confirm {
+		var err error
+		pending, err = w.takePendingPublish(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
 	p, err := w.planPublish(ctx, r, nil)
 	if err != nil {
 		return nil, err
 	}
-	if err := a.confirmPublish(ctx, p, confirm); err != nil {
-		r.Plan = p
+	if pending != nil {
+		if pending.Fingerprint != p.fingerprint() {
+			return nil, approvalStale()
+		}
+		return p, nil
+	}
+	if err := a.confirmPublish(ctx, p); err != nil {
+		if failure, ok := err.(*CLIError); ok && failure.Code == "authorization_required" {
+			if saveErr := w.savePendingPublish(ctx, p); saveErr != nil {
+				return nil, saveErr
+			}
+			r.Plan = p
+		}
+		return nil, err
+	}
+	if err := w.clearPendingPublish(ctx); err != nil {
 		return nil, err
 	}
 	return p, nil
@@ -70,7 +93,7 @@ func (w *lockedWorkspace) planPublish(ctx context.Context, r *deploymentReport, 
 	if err != nil {
 		return nil, err
 	}
-	if (dash.Origin != "" && gitx.NormalizeRepoURL(dest) != s.Origin) || (approved != nil && dash.Raw != approved.dash.Raw) {
+	if (dash.Origin != "" && gitx.NormalizeRepoURL(dest) != s.Origin) || (approved != nil && dest != approved.destination) {
 		return nil, approvalStale()
 	}
 	heads, err := w.git.Fetch(ctx, w.root, gitx.DefaultLiveBranch)
@@ -116,7 +139,7 @@ func (w *lockedWorkspace) planPublish(ctx context.Context, r *deploymentReport, 
 
 	p := &publishPlan{
 		SourceBranch: s.Branch, Revision: s.Revision, Subject: output.RedactWithSecrets(subject, token),
-		BaseRevision: heads.Main, TargetBranch: gitx.DefaultLiveBranch, TargetURL: target, source: s, dash: dash,
+		BaseRevision: heads.Main, TargetBranch: gitx.DefaultLiveBranch, TargetURL: target, source: s, dash: dash, destination: dest,
 	}
 	if approved != nil && approved.TargetURL != target {
 		return nil, approvalStale()

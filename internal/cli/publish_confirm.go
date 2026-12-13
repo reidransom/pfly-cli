@@ -10,7 +10,7 @@ import (
 	"golang.org/x/term"
 )
 
-func (a *App) confirmPublish(ctx context.Context, p *publishPlan, confirm *string) error {
+func (a *App) confirmPublish(ctx context.Context, p *publishPlan) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -18,15 +18,9 @@ func (a *App) confirmPublish(ctx context.Context, p *publishPlan, confirm *strin
 		a.Printer.Notice(fmt.Sprintf("Working version: %s\nRevision: %s %q\nLive base: %s\nLive Website: %s",
 			p.SourceBranch, p.Revision, p.Subject, p.BaseRevision, p.TargetURL))
 	}
-	if confirm != nil {
-		if *confirm != p.Revision {
-			return NewError("approval_stale", "Provide the full commit SHA of the reviewed working revision. Review the current revision before publishing.")
-		}
-		return nil
-	}
 	in, ok := a.Stdin.(*os.File)
 	if a.Printer.IsJSON() || !ok || !term.IsTerminal(int(in.Fd())) {
-		return NewError("authorization_required", "Review the revision and live address, then run pfly publish --confirm <commit-sha> with the full reviewed SHA.")
+		return NewError("authorization_required", "Review the proposed update and live address, then run pfly publish --confirm.")
 	}
 	a.Printer.Notice("Publish this revision to the Live Website? [y/N]")
 	if !readPublishYes(ctx, in) {

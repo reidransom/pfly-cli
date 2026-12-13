@@ -47,7 +47,7 @@ func TestPublishTerminalConsent(t *testing.T) {
 			if tc.name == "interrupt" {
 				time.AfterFunc(20*time.Millisecond, cancel)
 			}
-			err := a.confirmPublish(ctx, &publishPlan{Revision: strings.Repeat("a", 40)}, nil)
+			err := a.confirmPublish(ctx, &publishPlan{Revision: strings.Repeat("a", 40)})
 			if (err == nil) != (tc.code == "") || err != nil && translateError(err, "", "").Code != tc.code ||
 				errors.Is(err, context.DeadlineExceeded) || (tc.name == "interrupt") != errors.Is(err, context.Canceled) ||
 				strings.Contains(diag.String(), "[y/N]") == a.Flags.JSON {
