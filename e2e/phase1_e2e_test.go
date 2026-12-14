@@ -154,6 +154,8 @@ func isolatedEnv(t *testing.T, homeDir, pathEnv string, extra ...string) []strin
 		"MISE_GLOBAL_CONFIG_FILE=" + filepath.Join(homeDir, ".config", "mise", "config.toml"),
 		"MISE_TRUSTED_CONFIG_PATHS=",
 		"MISE_YES=1",
+		"MISE_OFFLINE=true",
+		"GIT_ALLOW_PROTOCOL=file",
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_CONFIG_GLOBAL=" + filepath.Join(homeDir, ".gitconfig"),
 		"R2WARE_GIT_NO_BROWSER=",
@@ -213,7 +215,8 @@ func assertNoShellRCFiles(t *testing.T, homeDir string) {
 	}
 }
 
-var routineJargonRE = regexp.MustCompile(`(?i)\b(git|mise|clone|cloned|cloning|commit|committed|branch|branches|checkout|push|pushed)\b`)
+// Only check controlled human output, never arbitrary subjects or provider notices.
+var routineJargonRE = regexp.MustCompile(`(?i)\b(git|mise|clone|cloned|cloning|commit|committed|branch|branches|checkout|push|pushed|deploy|deployed|deployment|[a-f0-9]{40}|[a-f0-9]{64})\b|origin/|\[verbose\]`)
 
 func assertNoRoutineJargon(t *testing.T, label, text string) {
 	t.Helper()
@@ -1109,7 +1112,13 @@ run = "echo deploy"
 	runGitOrFail(t, realGit, gitEnv, badDir, "add", ".")
 	runGitOrFail(t, realGit, gitEnv, badDir, "commit", "-m", "non-compliant site")
 
-	badOut, badErr, badCode := runPfly(t, env, badDir, "doctor", "--json", "--timeout", "10s")
+	badOut, badErr, badCode := runPfly(t, env, badDir, "doctor", "--timeout", "10s")
+	if badCode != 1 || badErr != "" || !strings.Contains(badOut, "✗ required_tasks:") ||
+		!strings.Contains(badOut, "Hint: Define [tasks.local-status], [tasks.remote-status] in root mise.toml.") {
+		t.Fatalf("missing doctor remediation: exit %d stdout=%q stderr=%q", badCode, badOut, badErr)
+	}
+
+	badOut, badErr, badCode = runPfly(t, env, badDir, "doctor", "--json", "--timeout", "10s")
 	if badCode == 0 {
 		t.Fatalf("expected non-zero exit code for non-compliant repo, stdout=%q", badOut)
 	}
@@ -1321,70 +1330,46 @@ run = "exit 99"
 			t.Errorf("expected redacted [verbose] diagnostics on stderr, got:\n%s", errPrevV)
 		}
 
-		// Failure: preview task exits 1 with secrets on stderr -> audit human, --json, and --verbose.
-		failPrevEnv := append(slices.Clone(baseEnv), "E2E_PREVIEW_FAIL=1")
-		outFailH, errFailH, codeFailH := runPfly(t, failPrevEnv, clonedDir, "preview", "--no-browser")
-		if codeFailH == 0 {
-			t.Fatalf("expected preview failure exit code != 0")
+		checkFailure := func(env []string, code, message, next, detail string) {
+			t.Helper()
+			human := "Error: " + message + " " + next + "\n"
+			for _, flags := range [][]string{nil, {"--verbose"}, {"--json"}, {"--json", "--verbose"}} {
+				out, diag, exit := runPfly(t, env, clonedDir, append([]string{"preview", "--no-browser"}, flags...)...)
+				assertNoSecrets(t, code, out+diag, allSecrets...)
+				verbose := slices.Contains(flags, "--verbose")
+				if exit != 1 || strings.Contains(diag, "[verbose]") != verbose {
+					t.Fatalf("%s %v: exit %d stdout=%q stderr=%q", code, flags, exit, out, diag)
+				}
+				if slices.Contains(flags, "--json") {
+					var r result
+					if err := json.Unmarshal([]byte(out), &r); err != nil || (!verbose && diag != "") || strings.Contains(diag, "Error:") {
+						t.Fatalf("%s %v: stdout=%q stderr=%q", code, flags, out, diag)
+					}
+					r.check(t, result{"ok": false, "command": "preview"})
+					failure := r.section(t, "error")
+					failure.check(t, result{"code": code, "message": message})
+					if details, _ := failure["details"].(string); !strings.Contains(details, detail) {
+						t.Errorf("missing %q in details: %q", detail, details)
+					}
+				} else if out != "" || (!verbose && diag != human) ||
+					(verbose && (!strings.Contains(diag, human) || strings.Count(diag, detail) != 1)) {
+					t.Errorf("%s %v: stdout=%q stderr=%q", code, flags, out, diag)
+				}
+			}
 		}
-		if outFailH != "" {
-			t.Errorf("expected empty stdout on human preview failure, got:\n%s", outFailH)
-		}
-		if !strings.Contains(errFailH, "Error: Could not start Local Preview.") {
-			t.Errorf("expected PRD §9 error message on stderr, got:\n%s", errFailH)
-		}
-		assertNoSecrets(t, "preview fail human stderr", errFailH, allSecrets...)
-
-		outFailJV, errFailJV, codeFailJV := runPfly(t, failPrevEnv, clonedDir, "preview", "--no-browser", "--json", "--verbose")
-		if codeFailJV == 0 {
-			t.Fatalf("expected preview --json failure exit code != 0")
-		}
-		var prevErr struct {
-			OK      bool   `json:"ok"`
-			Command string `json:"command"`
-			Error   struct {
-				Code    string `json:"code"`
-				Message string `json:"message"`
-				Details string `json:"details"`
-			} `json:"error"`
-		}
-		if err := json.Unmarshal([]byte(outFailJV), &prevErr); err != nil {
-			t.Fatalf("preview fail --json invalid JSON: %v\nraw:\n%s", err, outFailJV)
-		}
-		if prevErr.OK || prevErr.Command != "preview" || prevErr.Error.Code != "preview_failed" ||
-			prevErr.Error.Message != "Could not start Local Preview." {
-			t.Errorf("unexpected preview fail JSON envelope: %+v", prevErr)
-		}
-		if !strings.Contains(prevErr.Error.Details, "[REDACTED]") {
-			t.Errorf("expected [REDACTED] in preview fail JSON details: %q", prevErr.Error.Details)
-		}
-		assertNoSecrets(t, "preview fail --json stdout", outFailJV, allSecrets...)
-		assertNoSecrets(t, "preview fail --json --verbose stderr", errFailJV, allSecrets...)
+		checkFailure(append(slices.Clone(baseEnv), "E2E_PREVIEW_FAIL=1"), "preview_failed", "Could not start Local Preview.",
+			"Ask the developer to check the Local Preview setup.", "preview crash: Authorization: Bearer [REDACTED]")
 
 		// Failure: dirty worktree on main -> safe rejection with human message.
 		runGitOrFail(t, realGit, baseEnv, clonedDir, "checkout", "main")
 		if err := os.WriteFile(filepath.Join(clonedDir, "index.md"), []byte("# Dirty on main\n"), 0o644); err != nil {
 			t.Fatalf("write dirty file: %v", err)
 		}
-		outDirty, errDirty, codeDirty := runPfly(t, baseEnv, clonedDir, "preview", "--no-browser", "--json")
-		if codeDirty == 0 {
-			t.Fatalf("expected non-zero exit for dirty worktree on main")
-		}
-		if errDirty != "" {
-			t.Errorf("expected empty stderr on --json dirty failure, got:\n%s", errDirty)
-		}
-		var dirtyResp struct {
-			OK    bool `json:"ok"`
-			Error struct {
-				Code    string `json:"code"`
-				Message string `json:"message"`
-			} `json:"error"`
-		}
-		if err := json.Unmarshal([]byte(outDirty), &dirtyResp); err != nil {
-			t.Fatalf("dirty --json invalid JSON: %v\nraw:\n%s", err, outDirty)
-		}
-		if dirtyResp.OK || dirtyResp.Error.Code != "dirty_worktree" || dirtyResp.Error.Message != "Your website has unsaved local changes." {
-			t.Errorf("unexpected dirty_worktree response: %+v", dirtyResp)
+		checkFailure(baseEnv, "dirty_worktree", "Your website has unsaved local changes.",
+			"Save or set aside your edits before switching working versions.", "save, commit, or discard your local changes before switching branches")
+		if runGitOrFail(t, realGit, baseEnv, clonedDir, "branch", "--show-current") != "main" ||
+			runGitOrFail(t, realGit, baseEnv, clonedDir, "diff", "--name-only") != "index.md" {
+			t.Fatal("preview switched working versions or lost the local edit")
 		}
 	})
 }

@@ -44,7 +44,7 @@ func newWebsite(t *testing.T) *website {
 		}
 	}
 	path := strings.Join([]string{filepath.Dir(mise), filepath.Dir(git), "/usr/bin", "/bin"}, string(os.PathListSeparator))
-	w.env = isolatedEnv(t, t.TempDir(), path, "GORACE=atexit_sleep_ms=0", "MISE_OFFLINE=true", "GIT_ALLOW_PROTOCOL=file",
+	w.env = isolatedEnv(t, t.TempDir(), path, "GORACE=atexit_sleep_ms=0",
 		"GIT_TERMINAL_PROMPT=0", "GIT_AUTHOR_NAME=Editor", "GIT_AUTHOR_EMAIL=editor@example.test",
 		"GIT_COMMITTER_NAME=Editor", "GIT_COMMITTER_EMAIL=editor@example.test",
 		"HOSTING="+w.hosting, "LOCAL_URL="+w.localURL)
@@ -113,7 +113,8 @@ func (w *website) parse(stdout, stderr string, exit int, command, wantError stri
 	w.t.Helper()
 	assertNoSecrets(w.t, command, stdout+stderr, "fixture-secret")
 	var r result
-	if err := json.Unmarshal([]byte(stdout), &r); err != nil || (exit == 0) != (wantError == "") || strings.Contains(stderr, "[y/N]") {
+	if err := json.Unmarshal([]byte(stdout), &r); err != nil || (exit == 0) != (wantError == "") ||
+		strings.Contains(stderr, "[y/N]") || strings.Contains(stderr, "Ready to publish your website.") {
 		w.t.Fatalf("pfly %s expected %q, got exit %d: %s\n%s", command, wantError, exit, stdout, stderr)
 	}
 	r.check(w.t, result{"ok": exit == 0, "command": command})
@@ -130,11 +131,12 @@ func (w *website) open() string {
 	return filepath.Join(parent, "website")
 }
 
-func (w *website) reviewPublish(dir string) {
+func (w *website) reviewPublish(dir string) result {
 	w.t.Helper()
-	p := w.run(dir, "authorization_required", "publish").section(w.t, "plan")
-	p.check(w.t, result{"target_branch": "main", "target_url": liveURL, "source_branch": "preview",
+	review := w.run(dir, "authorization_required", "publish")
+	review.section(w.t, "plan").check(w.t, result{"target_branch": "main", "target_url": liveURL, "source_branch": "preview",
 		"revision": w.git(dir, "rev-parse", "HEAD"), "base_revision": w.git(w.origin, "rev-parse", "main")})
+	return review
 }
 
 func (w *website) state(dir, main, preview string) {
@@ -178,7 +180,7 @@ func TestPhase2Lifecycle(t *testing.T) {
 	w.log("previews", "preview\npreview\npreview\n")
 	status := w.run(a, "", "status")
 	status.check(t, result{"partial": false, "shared_preview": nil})
-	status.section(t, "git").check(t, result{"dirty": true, "upstream_exists": false})
+	status.section(t, "git").check(t, result{"dirty": true, "upstream_exists": false, "comparison_ref": "origin/main", "revision": w.base})
 	status.section(t, "live_website").check(t, result{"url": liveURL, "deployed": false})
 	w.log("attempts", "")
 	shared := w.run(a, "", "share")
@@ -186,9 +188,14 @@ func TestPhase2Lifecycle(t *testing.T) {
 	shared.check(t, result{"url": previewURL, "revision": rev, "commit_created": true, "live_website_changed": false, "push": "updated"})
 	w.state(a, w.base, rev)
 	w.log("directory/preview/index.html", "<h1>New title</h1>\n")
-	w.run(b, "", "sync").check(t, result{"before": w.base, "after": rev, "changed": true})
+	w.run(b, "", "sync").check(t, result{"before": w.base, "after": rev, "changed": true, "integrated": []any{"origin/preview"}})
 	w.state(b, w.base, rev)
-	w.reviewPublish(a)
+	out, diag, exit := runPfly(t, w.env, a, "publish", "--json")
+	review := w.parse(out, diag, exit, "publish", "authorization_required")
+	verboseReview := w.reviewPublish(a)
+	if exit != 1 || diag != "" || !reflect.DeepEqual(review, verboseReview) {
+		t.Fatalf("inconsistent JSON review: exit %d stdout=%q stderr=%q verbose=%v", exit, out, diag, verboseReview)
+	}
 	w.log("attempts", "preview\n")
 	w.write(b, "index.md", "# Another title\n")
 	w.run(b, "", "share").check(t, result{"url": previewURL, "commit_created": true, "push": "updated"})
@@ -240,6 +247,80 @@ func TestPhase2Conflict(t *testing.T) {
 		t.Fatal("lost an editor's work")
 	}
 	w.log("attempts", "preview\n")
+}
+
+func TestPhase2PartialSync(t *testing.T) {
+	w := newWebsite(t)
+	a, b := w.open(), w.open()
+	w.write(a, "index.md", "# Shared\n")
+	rev := w.run(a, "", "share")["revision"].(string)
+	w.git(a, "switch", "main")
+	w.write(a, "index.md", "# Online but not published\n")
+	w.git(a, "commit", "-am", "Conflicting change")
+	w.git(a, "push", "origin", "main")
+
+	const recovery = "Your saved work is intact. Reconcile the changes with the other editor before syncing again."
+	out, diag, exit := runPfly(t, w.env, b, "sync")
+	if exit != 1 || out != "Updated preview with changes from the online copy of preview.\n" ||
+		diag != "Could not apply changes from the Live Website.\nConflicting file \"index.md\"\nError: Your changes conflict with online changes.\n"+recovery+"\n" {
+		t.Fatalf("sync: exit %d stdout=%q stderr=%q", exit, out, diag)
+	}
+	out, diag, exit = runPfly(t, w.env, b, "status")
+	if exit != 0 || diag != "" || !strings.Contains(out, "Saved revision: "+rev[:7]+"\n") ||
+		!strings.Contains(out, "Compared with the last known online copy of preview: 0 ahead, 0 behind.") ||
+		!strings.Contains(out, "Shared Preview: preview (shared) "+previewURL) ||
+		!strings.Contains(out, "Live Website: main (not published) "+liveURL) {
+		t.Fatalf("status: exit %d stdout=%q stderr=%q", exit, out, diag)
+	}
+	assertNoRoutineJargon(t, "status", out)
+	w.run(b, "", "status").section(t, "git").check(t, result{"dirty": false, "comparison_ref": "origin/preview", "revision": rev})
+
+	// Replay from the same starting revision so JSON also reports the retained update.
+	w.git(b, "reset", "--hard", w.base)
+	w.run(b, "sync_conflict", "sync").check(t, result{
+		"before": w.base, "after": rev, "changed": true, "integrated": []any{"origin/preview"},
+		"failed_source": "origin/main", "conflicting_files": []any{"index.md"}, "merge_aborted": true, "recovery": recovery,
+	})
+	w.log("releases", previewURL+" "+rev+"\n")
+}
+
+func TestPhase2HostingErrors(t *testing.T) {
+	for _, tc := range []struct{ command, marker, message string }{
+		{"share", "deny", "Could not update your Shared Preview."},
+		{"share", "malformed", "Could not confirm whether your Shared Preview was updated."},
+		{"publish", "deny", "Could not publish your Live Website."},
+		{"publish", "malformed", "Could not confirm whether your Live Website was published."},
+	} {
+		t.Run(tc.command+"/"+tc.marker, func(t *testing.T) {
+			w := newWebsite(t)
+			dir := w.open()
+			w.write(dir, "index.md", "# Saved\n")
+			w.write(w.hosting, tc.marker, "")
+			args := []string{tc.command}
+			progress := "✓ Saved your website revision.\n✓ Saved your changes online.\n"
+			if tc.command == "publish" {
+				w.reviewPublish(dir)
+				args = append(args, "--confirm")
+				progress = "✓ Saved your changes online.\n"
+			}
+			out, diag, exit := runPfly(t, w.env, dir, args...)
+			assertNoSecrets(t, tc.command, out+diag, "fixture-secret")
+			if exit != 1 || out != progress || strings.Count(diag, "building password=[REDACTED]") != 1 ||
+				strings.Contains(diag, "bad response") || strings.Count(diag, "pfly status") != 1 ||
+				!strings.HasSuffix(diag, "Error: "+tc.message+"\nRun pfly status to check the website before trying again.\n") {
+				t.Fatalf("exit %d stdout=%q stderr=%q", exit, out, diag)
+			}
+			rev := w.git(dir, "rev-parse", "HEAD")
+			if tc.command == "publish" {
+				w.state(dir, rev, "")
+				w.log("attempts", "main\n")
+			} else {
+				w.state(dir, w.base, rev)
+				w.log("attempts", "preview\n")
+			}
+			w.log("releases", "")
+		})
+	}
 }
 
 func (w *website) remove(dir, name string) {
@@ -416,3 +497,29 @@ func TestPhase2DirectPublishWithoutShare(t *testing.T) {
 	w.log("releases", liveURL+" "+rev+"\n")
 }
 
+func TestPhase2NonTerminalPublish(t *testing.T) {
+	w := newWebsite(t)
+	dir := w.open()
+	w.write(dir, "index.md", "# Ready\n")
+	w.git(dir, "commit", "-am", "Update homepage")
+	rev := w.git(dir, "rev-parse", "HEAD")
+
+	out, diag, exit := runPfly(t, w.env, dir, "publish")
+	want := "Ready to publish your website.\n\nWorking version: preview\nRevision: " + rev[:7] + " — Update homepage\n" +
+		"Live Website: " + liveURL + "\n\nThese changes will become publicly visible.\n" +
+		"Error: Review the proposed update and live address, then run pfly publish --confirm.\n"
+	if exit != 1 || out != "" || diag != want {
+		t.Fatalf("review: exit %d stdout=%q stderr=%q", exit, out, diag)
+	}
+	w.state(dir, w.base, "")
+	w.log("attempts", "")
+	w.log("releases", "")
+
+	out, diag, exit = runPfly(t, w.env, dir, "publish", "--confirm")
+	if exit != 0 || out != "✓ Saved your changes online.\nYour Live Website has been published.\n"+liveURL+"\n" ||
+		diag != "building password=[REDACTED]\n" {
+		t.Fatalf("confirmation: exit %d stdout=%q stderr=%q", exit, out, diag)
+	}
+	w.state(dir, rev, "")
+	w.log("releases", liveURL+" "+rev+"\n")
+}
