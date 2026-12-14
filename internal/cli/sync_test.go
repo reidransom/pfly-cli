@@ -33,7 +33,8 @@ func (r *syncTools) Run(ctx context.Context, spec execx.Spec) (execx.Result, err
 
 func TestSyncWorkspace(t *testing.T) {
 	requireRealGitAndMise(t)
-	for _, scenario := range []string{"unchanged", "updated", "install failure", "symlink", "partial",
+	for _, scenario := range []string{"unchanged", "updated", "install failure", "symlink",
+		"both", "both/human", "partial", "partial/human",
 		"partial install failure", "partial install failure/human", "partial install failure/verbose"} {
 		t.Run(scenario, func(t *testing.T) {
 			t.Parallel()
@@ -72,6 +73,16 @@ func TestSyncWorkspace(t *testing.T) {
 			git(other, "commit", "-m", "shared change")
 			git(other, "push", "origin", "draft")
 			remote := git(other, "rev-parse", "HEAD")
+			integrated := []string{"origin/draft"}
+			if mode == "both" {
+				if err := os.WriteFile(filepath.Join(other, "index.html"), []byte("live edit"), 0644); err != nil {
+					t.Fatal(err)
+				}
+				git(other, "commit", "-am", "live change")
+				git(other, "push", "origin", "HEAD:main")
+				remote = git(other, "rev-parse", "HEAD")
+				integrated = append(integrated, "origin/main")
+			}
 			partial := strings.HasPrefix(mode, "partial")
 			if partial {
 				git(other, "switch", "main")
@@ -95,12 +106,23 @@ func TestSyncWorkspace(t *testing.T) {
 					wantDetails = 1
 				}
 				code := ExecuteCommand(NewRootCommand(app), app, args)
-				if code != 1 || !strings.Contains(out.String(), "Updated draft") || strings.Contains(diag.String(), "private-token") ||
+				if mode == "both" {
+					if code != 0 || out.String() != "Updated draft with changes from the online copy of draft and the Live Website.\n" || diag.Len() != 0 {
+						t.Fatalf("two-source sync: %d %s %s", code, out, diag)
+					}
+					return
+				}
+				if code != 1 || out.String() != "Updated draft with changes from the online copy of draft.\n" ||
+					strings.Contains(diag.String(), "private-token") || strings.Contains(diag.String(), "origin/") ||
 					strings.Count(diag.String(), "DASH_API_TOKEN=[REDACTED]") != wantDetails {
 					t.Fatalf("partial sync: %d %s %s", code, out, diag)
 				}
-				for _, want := range []string{`Conflicting file "index.html"`, "Error: Your changes conflict with online changes.",
-					"Your saved work is intact. Reconcile", "Could not install required tools. Check your connection"} {
+				wants := []string{"Could not apply changes from the Live Website.", `Conflicting file "index.html"`,
+					"Error: Your changes conflict with online changes.", "Your saved work is intact. Reconcile the changes with the other editor before syncing again."}
+				if runner.fail {
+					wants = append(wants, "Could not install required tools. Check your connection")
+				}
+				for _, want := range wants {
 					if strings.Count(diag.String(), want) != 1 {
 						t.Errorf("expected %q once: %s", want, diag)
 					}
@@ -115,7 +137,7 @@ func TestSyncWorkspace(t *testing.T) {
 			}
 			if err := json.Unmarshal(out.Bytes(), &got); err != nil || got.Command != "sync" || got.OK != (code == 0) || got.OK != (got.Error == nil) ||
 				!got.Changed || got.Before != before || got.After != git(dir, "rev-parse", "HEAD") || got.Branch != "draft" ||
-				!slices.Equal(got.Integrated, []string{"origin/draft"}) || strings.Contains(out.String()+diag.String(), "private-token") {
+				!slices.Equal(got.Integrated, integrated) || strings.Contains(out.String()+diag.String(), "private-token") {
 				t.Fatalf("unexpected sync report: %v, %d %s %s", err, code, out, diag)
 			}
 			if mode == "unchanged" || mode == "symlink" {

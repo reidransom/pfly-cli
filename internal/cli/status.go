@@ -215,7 +215,10 @@ func (r *statusReport) print(p *output.Printer) {
 	} else {
 		p.Linef("Working version: %s", *r.Git.Branch)
 	}
-	p.Linef("Saved revision: %s", firstNonEmpty(r.Git.Revision, "none"))
+	p.Linef("Saved revision: %s", shortRevision(r.Git.Revision))
+	if r.Git.Revision != "" {
+		p.Verbosef("Saved revision: %s", r.Git.Revision)
+	}
 	if r.Git.Dirty {
 		p.Line("You have unsaved local changes.")
 	} else {
@@ -225,7 +228,7 @@ func (r *statusReport) print(p *output.Printer) {
 		if !r.Git.UpstreamExists && r.Git.Branch != nil {
 			p.Line("No online copy of this working version is known.")
 		}
-		p.Linef("Compared with the last known %s: %d ahead, %d behind.", *r.Git.ComparisonRef, *r.Git.Ahead, *r.Git.Behind)
+		p.Linef("Compared with the last known %s: %d ahead, %d behind.", onlineSource(*r.Git.ComparisonRef), *r.Git.Ahead, *r.Git.Behind)
 	}
 	p.Linef("Last known sign-in scope: %s", r.Auth.Scope)
 	local := "unavailable"
@@ -236,26 +239,31 @@ func (r *statusReport) print(p *output.Printer) {
 		}
 	}
 	p.Linef("Local Preview: %s", local)
-	p.Linef("Shared Preview: %s", hostedStatus(r.SharedPreview))
-	p.Linef("Live Website: %s", hostedStatus(r.LiveWebsite))
+	p.Linef("Shared Preview: %s", hostedStatus(r.SharedPreview, "shared"))
+	p.Linef("Live Website: %s", hostedStatus(r.LiveWebsite, "published"))
 	for _, w := range r.Warnings {
-		if w.Code == "remote_warning" {
+		switch {
+		case w.Code == "remote_warning":
 			p.Notice(w.Message)
-		} else {
+		case w.Code == "deployment_unknown" && w.Section == "shared_preview":
+			p.Notice("Warning: Could not verify the status of the Shared Preview.")
+		case w.Code == "deployment_unknown" && w.Section == "live_website":
+			p.Notice("Warning: Could not verify whether the Live Website is published.")
+		default:
 			p.Notice("Warning: " + w.Message)
 		}
 	}
 }
 
-func hostedStatus(s *misex.RemoteEnvironmentStatus) string {
+func hostedStatus(s *misex.RemoteEnvironmentStatus, action string) string {
 	if s == nil {
 		return "unavailable"
 	}
-	status := "deployment unknown"
-	if s.Deployed != nil {
-		status = "not deployed"
-		if *s.Deployed {
-			status = "deployed"
+	status := "status unknown"
+	if !s.Degraded() {
+		status = action
+		if !*s.Deployed {
+			status = "not " + action
 		}
 	}
 	return strings.TrimSpace(fmt.Sprintf("%s (%s) %s", firstNonEmpty(s.Branch, "version unknown"), status, s.URL))

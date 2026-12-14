@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,50 @@ import (
 	"github.com/reidransom/pfly-cli/internal/misex"
 	"github.com/reidransom/pfly-cli/internal/output"
 )
+
+func TestOnlineSource(t *testing.T) {
+	for ref, want := range map[string]string{
+		"origin/main":        "Live Website",
+		"origin/draft":       "online copy of draft",
+		"origin/pages/about": "online copy of pages/about",
+		"other/main":         "other/main",
+	} {
+		if got := onlineSource(ref); got != want {
+			t.Errorf("onlineSource(%q) = %q, want %q", ref, got, want)
+		}
+	}
+}
+
+func TestShortRevision(t *testing.T) {
+	for revision, want := range map[string]string{
+		"": "none", "abc": "abc", "1234567": "1234567",
+		"1234567890abcdef1234567890abcdef12345678": "1234567",
+	} {
+		if got := shortRevision(revision); got != want {
+			t.Errorf("shortRevision(%q) = %q, want %q", revision, got, want)
+		}
+	}
+}
+
+func TestHostedStatus(t *testing.T) {
+	yes, no := true, false
+	for _, tc := range []struct {
+		status       *misex.RemoteEnvironmentStatus
+		shared, live string
+	}{
+		{&misex.RemoteEnvironmentStatus{Branch: "v", Deployed: &yes}, "v (shared)", "v (published)"},
+		{&misex.RemoteEnvironmentStatus{Branch: "v", Deployed: &no}, "v (not shared)", "v (not published)"},
+		{&misex.RemoteEnvironmentStatus{Branch: "v"}, "v (status unknown)", "v (status unknown)"},
+		{&misex.RemoteEnvironmentStatus{Branch: "v", State: "degraded", Deployed: &no}, "v (status unknown)", "v (status unknown)"},
+		{nil, "unavailable", "unavailable"},
+	} {
+		for action, want := range map[string]string{"shared": tc.shared, "published": tc.live} {
+			if got := hostedStatus(tc.status, action); got != want {
+				t.Errorf("hostedStatus(%+v, %q) = %q, want %q", tc.status, action, got, want)
+			}
+		}
+	}
+}
 
 const statusConfig = `[tasks.local-status]
 run = '''
@@ -127,16 +172,21 @@ func TestStatusWorkspaceAndHosting(t *testing.T) {
 	}
 	if got.Auth.Scope != auth.ScopePreview || !got.Auth.UpdatedAt.Equal(stamp) ||
 		!got.LocalPreview.Running || got.LocalPreview.URL != "http://localhost:4000" ||
-		got.SharedPreview.Branch != "fallback" || !*got.SharedPreview.Deployed || got.SharedPreview.DeployedAt == "" ||
-		got.LiveWebsite.Branch != "main" || *got.LiveWebsite.Deployed {
+		got.SharedPreview.Branch != "fallback" || got.SharedPreview.URL != "https://preview.test" || !*got.SharedPreview.Deployed || got.SharedPreview.DeployedAt == "" ||
+		got.LiveWebsite.Branch != "main" || got.LiveWebsite.URL != "https://site.test" || *got.LiveWebsite.Deployed {
 		t.Fatalf("unexpected account or hosting: %+v", got)
 	}
 	code, out, diag := runStatus(t, repo, env)
-	if code != 0 || diag != "" || !strings.Contains(out, "Shared Preview: fallback (deployed)") || !strings.Contains(out, "Live Website: main (not deployed)") ||
-		!strings.Contains(out, "last known origin/main") {
+	if code != 0 || diag != "" || !strings.Contains(out, "Saved revision: "+g.Revision[:7]+"\n") ||
+		!strings.Contains(out, "No online copy of this working version is known.\nCompared with the last known Live Website: 1 ahead, 0 behind.\n") ||
+		!strings.Contains(out, "Shared Preview: fallback (shared) https://preview.test\nLive Website: main (not published) https://site.test\n") ||
+		strings.Contains(out, g.Revision) || strings.Contains(out, "origin/") {
 		t.Fatalf("unexpected human output: %s %s", out, diag)
 	}
 	assertNoGitOrMiseJargon(t, out)
+	if code, verbose, diag := runStatus(t, repo, env, "--verbose"); code != 0 || verbose != out || strings.Count(diag, "Saved revision: "+g.Revision) != 1 {
+		t.Fatalf("unexpected verbose output: %s %s", verbose, diag)
+	}
 	after, err := os.ReadFile(path)
 	if err != nil || !bytes.Equal(before, after) || refs != runGitOrFail(t, env, repo, "show-ref") ||
 		runGitOrFail(t, env, repo, "status", "--porcelain") != "" {
@@ -144,8 +194,11 @@ func TestStatusWorkspaceAndHosting(t *testing.T) {
 	}
 	runGitOrFail(t, env, repo, "update-ref", "refs/remotes/origin/draft", "HEAD")
 	got = readStatus(t, repo, env)
-	if !got.Git.UpstreamExists || *got.Git.ComparisonRef != "origin/draft" || *got.Git.Ahead != 0 || *got.Git.Behind != 0 {
-		t.Fatalf("working version comparison: %+v", got.Git)
+	code, out, diag = runStatus(t, repo, env)
+	if !got.Git.UpstreamExists || *got.Git.ComparisonRef != "origin/draft" || *got.Git.Ahead != 0 || *got.Git.Behind != 0 ||
+		code != 0 || diag != "" || !strings.Contains(out, "Compared with the last known online copy of draft: 0 ahead, 0 behind.\n") ||
+		strings.Contains(out, "No online copy") {
+		t.Fatalf("working version comparison: %+v %s %s", got.Git, out, diag)
 	}
 	if err := os.WriteFile(path, []byte("bad data"), 0600); err != nil {
 		t.Fatal(err)
@@ -185,14 +238,24 @@ func TestStatusIndependentSections(t *testing.T) {
 					t.Fatalf("warnings %+v", got.Warnings)
 				}
 			case "offline":
-				code, _, diag := runStatus(t, repo, e)
-				if code != 0 || got.SharedPreview != nil || !strings.Contains(diag, "remote status unavailable") ||
-					!strings.Contains(got.Warnings[0].Message, output.RedactedPlaceholder) {
-					t.Fatalf("warning missing: %s %+v", diag, got.Warnings)
+				code, out, diag := runStatus(t, repo, e)
+				warning := "warning: remote status unavailable: " + output.RedactedPlaceholder
+				if code != 0 || got.SharedPreview != nil || !strings.Contains(out, "Shared Preview: unavailable\nLive Website: unavailable\n") ||
+					diag != warning+"\n" || !slices.Equal(got.Warnings, []statusWarning{{"remote", "remote_warning", warning}}) {
+					t.Fatalf("offline status: %s %s %+v", out, diag, got.Warnings)
 				}
 			case "degraded":
-				if got.SharedPreview.Deployed != nil || got.LiveWebsite.Deployed != nil || got.LiveWebsite.State != "degraded" {
-					t.Fatalf("unverified deployments: %+v %+v", got.SharedPreview, got.LiveWebsite)
+				warnings := []statusWarning{
+					{"shared_preview", "deployment_unknown", "Could not verify the deployment of Shared Preview."},
+					{"live_website", "deployment_unknown", "Could not verify the deployment of Live Website."},
+				}
+				if got.SharedPreview.Deployed != nil || got.LiveWebsite.Deployed != nil || got.LiveWebsite.State != "degraded" || !slices.Equal(got.Warnings, warnings) {
+					t.Fatalf("unverified deployments: %+v %+v %+v", got.SharedPreview, got.LiveWebsite, got.Warnings)
+				}
+				code, out, diag := runStatus(t, repo, e)
+				if code != 0 || !strings.Contains(out, "Shared Preview: review (status unknown)\nLive Website: main (status unknown)\n") ||
+					diag != "Warning: Could not verify the status of the Shared Preview.\nWarning: Could not verify whether the Live Website is published.\n" {
+					t.Fatalf("unverified hosting: %s %s", out, diag)
 				}
 			case "no_preview":
 				if got.SharedPreview != nil || *got.LiveWebsite.Deployed {
@@ -215,6 +278,10 @@ func TestStatusUnavailableToolsAndDetachedWorkspace(t *testing.T) {
 	if !got.Partial || !got.Git.Dirty || got.Git.UpstreamExists || got.Git.Ahead != nil || got.Git.Behind != nil || got.Git.ComparisonRef != nil ||
 		got.LocalPreview != nil || got.LiveWebsite != nil {
 		t.Fatalf("untrusted workspace: %+v", got)
+	}
+	code, out, diag := runStatus(t, repo, env)
+	if code != 0 || strings.Contains(out, "Compared with") || !strings.Contains(diag, "Warning: There is no known online revision to compare with your local work.") {
+		t.Fatalf("missing comparison: %s %s", out, diag)
 	}
 	if entries, _ := os.ReadDir(filepath.Join(home, ".local/state/mise/trusted-configs")); len(entries) != 0 {
 		t.Fatal("status granted trust")

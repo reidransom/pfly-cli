@@ -84,7 +84,11 @@ func (r syncReport) render(p *output.Printer, err, setupErr error) error {
 		return nil
 	}
 	if r.Changed {
-		p.Linef("Updated %s with changes from %s.", r.Branch, strings.Join(r.Integrated, " and "))
+		sources := make([]string, len(r.Integrated))
+		for i, ref := range r.Integrated {
+			sources[i] = "the " + onlineSource(ref)
+		}
+		p.Linef("Updated %s with changes from %s.", r.Branch, strings.Join(sources, " and "))
 	} else if failure == nil {
 		p.Linef("Your working version %s is up to date.", r.Branch)
 	}
@@ -92,7 +96,7 @@ func (r syncReport) render(p *output.Printer, err, setupErr error) error {
 		return nil
 	}
 	if r.FailedSource != "" {
-		p.Notice("Could not apply changes from " + r.FailedSource + ".")
+		p.Notice("Could not apply changes from the " + onlineSource(r.FailedSource) + ".")
 	}
 	for _, path := range r.ConflictingFiles {
 		p.Notice(fmt.Sprintf("Conflicting file %q", path))
