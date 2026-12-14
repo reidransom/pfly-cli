@@ -87,6 +87,37 @@ func (e *CLIError) Unwrap() error {
 	return e.Err
 }
 
+type humanError struct {
+	message, details, recovery string
+}
+
+func presentError(command string, cause error, failure *CLIError, recovery string, verbose bool) humanError {
+	display := humanError{message: failure.Message, recovery: recovery}
+	if display.message == "" {
+		display.message = "Could not complete the command."
+	}
+	if !verbose && command != "doctor" {
+		return display
+	}
+
+	// Report normalization can omit the original diagnostic from JSON.
+	display.details = failure.Details
+	if display.details == "" {
+		var original *CLIError
+		var gitErr *gitx.Error
+		switch {
+		case errors.As(cause, &original) && original.Details != "":
+			display.details = original.Details
+		case errors.As(cause, &gitErr):
+			display.details = firstNonEmpty(gitErr.Details, gitErr.Message)
+		}
+	}
+	if display.details == display.message {
+		display.details = ""
+	}
+	return display
+}
+
 func translateError(err error, fallbackCode, fallbackMessage string) *CLIError {
 	if err == nil {
 		return nil

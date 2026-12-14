@@ -60,6 +60,9 @@ func (r *deploymentReport) recordDeploy(result misex.DeployResult, err error) {
 func (r deploymentReport) render(p *output.Printer, command string, err error) error {
 	failure := translateError(err, "deployment_error", "Could not "+command+" your website.")
 	if failure != nil {
+		// translateError may return the caller's CLIError. Normalize a copy.
+		normalized := *failure
+		failure = &normalized
 		switch failure.Code {
 		case misex.CodeDeployFailed, misex.CodeDeployUnverified:
 			var taskErr *misex.Error
@@ -116,11 +119,12 @@ func (r deploymentReport) render(p *output.Printer, command string, err error) e
 	if failure == nil {
 		return nil
 	}
-	if err := p.Error(command, failure.Code, failure.Message, failure.Details); err != nil {
+	display := presentError(command, err, failure, r.Recovery, p.IsVerbose())
+	if err := p.Error(command, failure.Code, display.message, display.details); err != nil {
 		return err
 	}
-	if r.Recovery != "" {
-		p.Notice(r.Recovery)
+	if display.recovery != "" {
+		p.Notice(display.recovery)
 	}
 	return failure.WithSilent()
 }

@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
 
+	"github.com/reidransom/pfly-cli/internal/gitx"
 	"github.com/reidransom/pfly-cli/internal/output"
 )
 
@@ -114,6 +116,21 @@ func TestExecuteHumanAndJSONWithVerbose(t *testing.T) {
 	})
 }
 
+func assertJSONError(t *testing.T, stdout, command, code, message, details string) {
+	t.Helper()
+	var env map[string]any
+	if err := json.Unmarshal([]byte(stdout), &env); err != nil {
+		t.Fatalf("invalid JSON: %v\n%s", err, stdout)
+	}
+	want := map[string]any{"code": code, "message": message}
+	if details != "" {
+		want["details"] = details
+	}
+	if env["ok"] != false || env["command"] != command || !reflect.DeepEqual(env["error"], want) {
+		t.Fatalf("want %s error %#v, got %s", command, want, stdout)
+	}
+}
+
 func TestExecuteErrorPropagationAndJSONEnvelope(t *testing.T) {
 	sentinel := errors.New("underlying failure")
 
@@ -134,67 +151,38 @@ func TestExecuteErrorPropagationAndJSONEnvelope(t *testing.T) {
 		return app, root, &stdout, &stderr
 	}
 
-	t.Run("CLIError in JSON mode propagates custom exit code", func(t *testing.T) {
-		cliErr := WrapError("preview_failed", "Could not start Local Preview.", sentinel).
-			WithDetails("stderr: password=verysecret").
-			WithExitCode(2)
-		if !errors.Is(cliErr, sentinel) {
-			t.Fatalf("CLIError.Unwrap() did not expose wrapped sentinel")
-		}
-
-		app, root, stdout, stderr := newFailingCLI(cliErr)
-		code := ExecuteCommand(root, app, []string{"sample", "--json"})
-		if code != 2 {
-			t.Fatalf("exit code = %d, want 2", code)
-		}
-		if stderr.Len() != 0 {
-			t.Fatalf("stderr should be empty in --json mode, got %q", stderr.String())
-		}
-
-		var env output.ErrorEnvelope
-		if err := json.Unmarshal(stdout.Bytes(), &env); err != nil {
-			t.Fatalf("stdout invalid JSON: %v\nraw: %q", err, stdout.String())
-		}
-		if env.OK {
-			t.Errorf("env.OK = true, want false")
-		}
-		if env.Command != "sample" {
-			t.Errorf("env.Command = %q, want sample", env.Command)
-		}
-		if env.Error.Code != "preview_failed" {
-			t.Errorf("env.Error.Code = %q, want preview_failed", env.Error.Code)
-		}
-		if env.Error.Message != "Could not start Local Preview." {
-			t.Errorf("env.Error.Message = %q", env.Error.Message)
-		}
-		if env.Error.Details != "stderr: password=[REDACTED]" {
-			t.Errorf("env.Error.Details = %q, want redacted details", env.Error.Details)
-		}
-	})
-
-	t.Run("CLIError in human mode writes redacted stderr and propagates exit code", func(t *testing.T) {
-		cliErr := NewError("dirty_worktree", "Your website has unsaved changes.").
-			WithDetails("token r2r_hidden99").
-			WithExitCode(3)
-
-		app, root, stdout, stderr := newFailingCLI(cliErr)
-		code := ExecuteCommand(root, app, []string{"sample"})
-		if code != 3 {
-			t.Fatalf("exit code = %d, want 3", code)
-		}
-		if stdout.Len() != 0 {
-			t.Fatalf("stdout = %q, want empty", stdout.String())
-		}
-		if !strings.Contains(stderr.String(), "Error: Your website has unsaved changes.") {
-			t.Errorf("stderr missing message: %q", stderr.String())
-		}
-		if !strings.Contains(stderr.String(), "token [REDACTED]") {
-			t.Errorf("stderr missing redacted details: %q", stderr.String())
-		}
-		if strings.Contains(stderr.String(), "r2r_hidden99") {
-			t.Errorf("stderr leaked token: %q", stderr.String())
-		}
-	})
+	const message = "Could not complete the sample."
+	const detail = "stderr: password=[REDACTED]"
+	cliErr := WrapError("sample_failed", message, sentinel).
+		WithDetails("stderr: password=verysecret").WithExitCode(3)
+	if !errors.Is(cliErr, sentinel) {
+		t.Fatal("CLIError.Unwrap() did not expose wrapped sentinel")
+	}
+	for _, tc := range []struct {
+		name   string
+		flags  []string
+		json   bool
+		stderr string
+	}{
+		{"default", nil, false, "Error: " + message + "\n"},
+		{"short verbose", []string{"-v"}, false, "Error: " + message + "\n" + detail + "\n"},
+		{"verbose", []string{"--verbose"}, false, "Error: " + message + "\n" + detail + "\n"},
+		{"json", []string{"--json"}, true, ""},
+		{"json verbose", []string{"--json", "--verbose"}, true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, root, stdout, stderr := newFailingCLI(cliErr)
+			code := ExecuteCommand(root, app, append([]string{"sample"}, tc.flags...))
+			if code != 3 || stderr.String() != tc.stderr {
+				t.Fatalf("exit %d, stderr %q; want 3, %q", code, stderr, tc.stderr)
+			}
+			if tc.json {
+				assertJSONError(t, stdout.String(), "sample", "sample_failed", message, detail)
+			} else if stdout.Len() != 0 {
+				t.Fatalf("unexpected stdout: %q", stdout)
+			}
+		})
+	}
 
 	t.Run("flag parse error with --json emits JSON error envelope", func(t *testing.T) {
 		app, root, stdout, stderr := newFailingCLI(nil)
@@ -213,6 +201,44 @@ func TestExecuteErrorPropagationAndJSONEnvelope(t *testing.T) {
 			t.Fatalf("unexpected error envelope: %+v", env)
 		}
 	})
+}
+
+func TestExecuteDeploymentError(t *testing.T) {
+	const recovery = "Check the working version and your connection before running pfly share again."
+	const diagnostic = "remote: password=verysecret"
+	cause := &gitx.Error{Code: gitx.CodePushRejected, Message: "Origin rejected the push."}
+	failure := WrapError(cause.Code, "Save failed.", cause).WithDetails(diagnostic).WithExitCode(4)
+	for _, flags := range [][]string{nil, {"--verbose"}, {"--json"}, {"--json", "--verbose"}} {
+		var stdout, stderr bytes.Buffer
+		app := &App{Stdout: &stdout, Stderr: &stderr}
+		root := NewRootCommand(app)
+		root.AddCommand(&cobra.Command{
+			Use: "sample",
+			RunE: func(_ *cobra.Command, _ []string) error {
+				r := newDeploymentReport()
+				r.Push, r.Recovery = gitx.PushRejected, recovery
+				return r.render(app.Printer, "share", failure)
+			},
+		})
+		code := ExecuteCommand(root, app, append([]string{"sample"}, flags...))
+		if code != 4 || failure.Silent || failure.Message != "Save failed." || failure.Details != diagnostic {
+			t.Fatalf("%v: exit %d, original error %+v", flags, code, *failure)
+		}
+		if app.Flags.JSON {
+			assertJSONError(t, stdout.String(), "share", "push_rejected", "Your online changes were rejected.", "")
+			var report deploymentReport
+			if json.Unmarshal(stdout.Bytes(), &report) != nil || report.Recovery != recovery || stderr.Len() != 0 {
+				t.Fatalf("%v: stdout %q, stderr %q", flags, stdout, stderr)
+			}
+			continue
+		}
+		diag := stderr.String()
+		if stdout.Len() != 0 || strings.Count(diag, "Error: ") != 1 || strings.Count(diag, recovery) != 1 ||
+			strings.Contains(diag, "verysecret") || strings.Contains(diag, "remote:") != app.Flags.Verbose ||
+			app.Flags.Verbose && strings.Count(diag, "remote: password=[REDACTED]") != 1 {
+			t.Fatalf("%v: stdout %q, stderr %q", flags, stdout, stderr)
+		}
+	}
 }
 
 func TestVersionFlagDoesNotConflictWithVerbose(t *testing.T) {

@@ -408,13 +408,8 @@ func TestEndToEnd_PreviewSwitchesOffMainAndRejectsUnsafeStates(t *testing.T) {
 	if stderr2.Len() != 0 {
 		t.Errorf("expected empty stderr in --json mode, got %q", stderr2.String())
 	}
-	var envErr output.ErrorEnvelope
-	if err := json.Unmarshal(stdout2.Bytes(), &envErr); err != nil {
-		t.Fatalf("invalid error JSON: %v\nraw: %q", err, stdout2.String())
-	}
-	if envErr.OK || envErr.Command != "preview" || envErr.Error.Code != gitx.CodeDirtyWorktree {
-		t.Errorf("unexpected dirty_worktree envelope: %+v", envErr)
-	}
+	assertJSONError(t, stdout2.String(), "preview", "dirty_worktree", "Your website has unsaved local changes.",
+		"save, commit, or discard your local changes before switching branches")
 
 	// Non-git directory returns not_git_repo.
 	notRepo := t.TempDir()
@@ -423,12 +418,37 @@ func TestEndToEnd_PreviewSwitchesOffMainAndRejectsUnsafeStates(t *testing.T) {
 	if code == 0 {
 		t.Fatalf("expected failure outside git repo")
 	}
-	envErr = output.ErrorEnvelope{}
+	var envErr output.ErrorEnvelope
 	if err := json.Unmarshal(stdout3.Bytes(), &envErr); err != nil {
 		t.Fatalf("invalid error JSON: %v\nraw: %q", err, stdout3.String())
 	}
 	if envErr.Error.Code != gitx.CodeNotGitRepo {
 		t.Errorf("error code = %q, want %q", envErr.Error.Code, gitx.CodeNotGitRepo)
+	}
+}
+
+func TestEarlyDirectoryFailureDetails(t *testing.T) {
+	for _, tc := range []struct{ command, stderr string }{
+		{"doctor", "Error: Could not determine the repository folder.\ngetwd: password=[REDACTED]\n"},
+		{"preview", "Error: Could not determine the website folder.\n"},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			app, stdout, stderr := newIsolatedApp(isolatedToolEnv(t, t.TempDir()), "", nil, nil)
+			app.Runner = &cliFakeRunner{
+				paths: map[string]string{"mise": "/bin/mise", "git": "/bin/git"},
+				handler: func(spec execx.Spec) (execx.Result, error) {
+					if len(spec.Args) != 1 || spec.Args[0] != "--version" {
+						t.Fatalf("unexpected command: %s %v", spec.Name, spec.Args)
+					}
+					return execx.Result{Stdout: "1.0.0\n"}, nil
+				},
+			}
+			app.Getwd = func() (string, error) { return "", errors.New("getwd: password=verysecret") }
+			code := ExecuteCommand(NewRootCommand(app), app, []string{tc.command})
+			if code != 1 || stdout.Len() != 0 || stderr.String() != tc.stderr {
+				t.Fatalf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
+			}
+		})
 	}
 }
 

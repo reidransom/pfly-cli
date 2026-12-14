@@ -89,6 +89,32 @@ func (f *shareFixture) report(wantError string, args ...string) deploymentReport
 	return got.deploymentReport
 }
 
+func TestShareJSONErrors(t *testing.T) {
+	for _, tc := range []struct{ code, message, details string }{
+		{"mise_tasks_failed", "Could not inspect website tasks.", "Ask the developer to add a deployment task to the website configuration."},
+		{"push_rejected", "Your online changes were rejected.", ""},
+		{"deploy_unverified", "The deployment task did not return one JSON object.", ""},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			t.Parallel()
+			f := newShareFixture(t, "preview")
+			switch tc.code {
+			case "mise_tasks_failed":
+				f.write("mise.toml", "[tools]\n")
+			case "push_rejected":
+				f.write(filepath.Join(f.bare, "hooks/pre-receive"), "#!/bin/sh\nexit 1\n")
+			case "deploy_unverified":
+				f.env = execx.MergeEnv(f.env, "SHARE_MODE=invalid")
+			}
+			code, out, diag := f.run("--json")
+			if code != 1 {
+				t.Fatalf("exit %d: %s %s", code, out, diag)
+			}
+			assertJSONError(t, out, "share", tc.code, tc.message, tc.details)
+		})
+	}
+}
+
 func TestShareFirstSave(t *testing.T) {
 	t.Parallel()
 	f := newShareFixture(t, "preview")

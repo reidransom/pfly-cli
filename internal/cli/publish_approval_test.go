@@ -116,6 +116,9 @@ func (r *approvalRunner) Run(ctx context.Context, spec execx.Spec) (execx.Result
 	res, err := r.Runner.Run(ctx, spec)
 	if err == nil && r.mode != "ordinary" && slices.Contains(args, "get-url") {
 		res.Stdout = dashSite + "\n"
+		if r.mode == "destination" {
+			res.Stdout = "https://team.r2ware.dev/git/site\n"
+		}
 	}
 	return res, err
 }
@@ -135,6 +138,12 @@ func (r *approvalRunner) publish(want string) deploymentReport {
 	if err := json.Unmarshal(out.Bytes(), &got); err != nil || (code == 0) != (want == "") || (got.Error == nil) != (want == "") || got.Error != nil && got.Error.Code != want {
 		t.Fatalf("want %q, got %s %s", want, out, diag)
 	}
+	switch want {
+	case "approval_unavailable":
+		assertJSONError(t, out.String(), "publish", want, "Could not verify publication approval. Update git-credential-r2ware or sign in again with pfly login, then review the plan again.", "")
+	case "push_destination_mismatch":
+		assertJSONError(t, out.String(), "publish", want, "Ask the developer to configure the website's HTTPS repository URL as /git/<site>.git without credentials.", "")
+	}
 	output := out.String() + diag.String() + r.f.git("config", "--list")
 	for _, secret := range []string{firstID, retryID, "secret-example", "X-R2ware-Publish-Intent"} {
 		if strings.Contains(output, secret) {
@@ -142,6 +151,11 @@ func (r *approvalRunner) publish(want string) deploymentReport {
 		}
 	}
 	return got
+}
+
+func TestPublishInvalidDestination(t *testing.T) {
+	r := &approvalRunner{f: publishFixture(t), mode: "destination"}
+	r.publish("push_destination_mismatch")
 }
 
 func TestPublishApproval(t *testing.T) {

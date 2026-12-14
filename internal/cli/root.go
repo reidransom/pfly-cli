@@ -244,24 +244,24 @@ func ExecuteCommand(root *cobra.Command, app *App, args []string) int {
 	}
 
 	var cliErr *CLIError
-	if errors.As(err, &cliErr) {
-		if cliErr.Silent {
-			return cliErr.EffectiveExitCode()
-		}
-		code := cliErr.Code
-		if code == "" {
-			code = "cli_error"
-		}
-		msg := cliErr.Message
-		if msg == "" {
-			msg = cliErr.Error()
-		}
-		_ = printer.Error(cmdName, code, msg, cliErr.Details)
+	if !errors.As(err, &cliErr) {
+		cliErr = NewError("cli_error", err.Error())
+	}
+	if cliErr.Silent {
 		return cliErr.EffectiveExitCode()
 	}
 
-	_ = printer.Error(cmdName, "cli_error", err.Error(), "")
-	return 1
+	code := cliErr.Code
+	if code == "" {
+		code = "cli_error"
+	}
+	if jsonMode {
+		_ = printer.Error(cmdName, code, cliErr.Error(), cliErr.Details)
+	} else {
+		display := presentError(cmdName, err, cliErr, "", verboseMode)
+		_ = printer.Error(cmdName, code, display.message, display.details)
+	}
+	return cliErr.EffectiveExitCode()
 }
 
 // Main is the process entrypoint used by cmd/pfly.
