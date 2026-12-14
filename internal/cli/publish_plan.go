@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"strings"
 
 	"github.com/reidransom/pfly-cli/internal/bootstrap"
@@ -110,9 +109,7 @@ func (w *lockedWorkspace) savePendingChanges(ctx context.Context, r *deploymentR
 		r.Revision = saved.Revision
 	}
 	if err != nil {
-		if errors.Is(err, gitx.ErrGitCommand) {
-			r.Recovery = "Review the changes in your workspace and resolve the reported problem before publishing again."
-		}
+		r.recordSaveFailure(err, "publishing")
 		return true, err
 	}
 	return true, nil

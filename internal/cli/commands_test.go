@@ -430,7 +430,7 @@ func TestEndToEnd_PreviewSwitchesOffMainAndRejectsUnsafeStates(t *testing.T) {
 func TestEarlyDirectoryFailureDetails(t *testing.T) {
 	for _, tc := range []struct{ command, stderr string }{
 		{"doctor", "Error: Could not determine the repository folder.\ngetwd: password=[REDACTED]\n"},
-		{"preview", "Error: Could not determine the website folder.\n"},
+		{"preview", "Error: Could not determine the website folder. Open your website folder and try again.\n"},
 	} {
 		t.Run(tc.command, func(t *testing.T) {
 			app, stdout, stderr := newIsolatedApp(isolatedToolEnv(t, t.TempDir()), "", nil, nil)
@@ -841,6 +841,151 @@ func TestTranslateErrorMappings(t *testing.T) {
 		got := translateError(&misex.Error{Code: tc.code, Message: "raw mise msg", Details: "stderr output"}, "fallback", "fallback msg")
 		if got.Code != tc.code || got.Message != tc.want || got.Details != "stderr output" {
 			t.Errorf("misex %s => (%q, %q, %q), want (%q, %q, stderr output)", tc.code, got.Code, got.Message, got.Details, tc.code, tc.want)
+		}
+	}
+}
+
+func TestWorkspaceGuidance(t *testing.T) {
+	const detail = "MERGE_HEAD mise.toml JSON object uncommitted changes detached HEAD"
+	git := func(code string) error {
+		return fmt.Errorf("wrapped: %w", &gitx.Error{Code: code, Details: detail})
+	}
+	mise := func(code string) error {
+		return fmt.Errorf("wrapped: %w", &misex.Error{Code: code, Details: detail})
+	}
+	for _, tc := range []struct {
+		command string
+		err     error
+		want    string
+	}{
+		{"open", git(gitx.CodeDirtyWorktree), "Save or set aside your edits"},
+		{"preview", git(gitx.CodeInvalidBranchName), "Invalid working version name. Choose a non-live name"},
+		{"sync", git(gitx.CodeInvalidBranchName), "Open a non-live working version"},
+		{"share", git(gitx.CodeDetachedHead), "Open a non-live working version"},
+		{"sync", git(gitx.CodeWorkspaceBusy), "Try again when it finishes"},
+		{"share", git(gitx.CodeOperationInProgress), "Ask the developer to inspect the workspace"},
+		{"publish", git(gitx.CodeWorkspaceChanged), "Check pfly status"},
+		{"sync", git(gitx.CodeDefaultBranchMismatch), "misconfigured. Ask the developer to finish"},
+		{"share", git(gitx.CodeRemoteMainMissing), "missing online. Ask the developer to finish"},
+		{"publish", git(gitx.CodePushDestination), "misconfigured. Ask the developer to check"},
+		{"share", git(gitx.CodeNoOrigin), "missing. Ask the developer to check"},
+		{"publish", git(gitx.CodeIdentityMissing), "name and email to save changes. Run pfly login"},
+		{"open", mise(misex.CodeMissingMiseTOML), "Ask the developer to restore"},
+		{"share", mise(misex.CodeMiseTasksFailed), "Could not check the website setup. Ask the developer"},
+		{"preview", mise(misex.CodePreviewFailed), "Could not start Local Preview. Ask the developer"},
+		{"open", git(gitx.CodeGitCommand), "Command failed. Try again with --verbose"},
+		{"sync", mise(misex.CodeMiseCommand), "Command failed. Try again with --verbose"},
+		{"login", NewError("login_failed", "Could not connect to your account.").WithDetails(detail), "your account. Check your connection"},
+		{"logout", NewError("logout_failed", "Could not sign out of your account.").WithDetails(detail), "your account. Check your connection"},
+		{"open", git("other"), "Command failed."},
+	} {
+		failure := translateError(tc.err, "fallback", "Command failed.")
+		got := presentError(tc.command, tc.err, failure, "", false)
+		verbose := presentError(tc.command, tc.err, failure, "", true)
+		if !strings.Contains(got.message, tc.want) || got.details != "" || strings.Contains(got.message, detail) ||
+			verbose.message != got.message || verbose.details != detail || failure.Details != detail {
+			t.Errorf("%s %s: got %+v, verbose %+v; want %q", tc.command, failure.Code, got, verbose, tc.want)
+		}
+	}
+}
+
+func TestWorkspaceRefusals(t *testing.T) {
+	const dirty = "Your website has unsaved local changes."
+	const save = "Save the changes in your workspace before continuing."
+	const switchDetails = "save, commit, or discard your local changes before switching branches"
+	const missing = "Ask the developer to add a deployment task to the website configuration."
+	for _, tc := range []struct {
+		args, code, message, details, action string
+	}{
+		{"preview --branch preview", gitx.CodeDirtyWorktree, dirty, switchDetails, "Save or set aside your edits before switching working versions"},
+		{"sync", gitx.CodeDirtyWorktree, dirty, save, "Save your edits before syncing"},
+		{"publish --confirm", gitx.CodeDirtyWorktree, dirty, save, "Run pfly publish to review a new publication plan"},
+		{"share", misex.CodeMiseTasksFailed, "Could not inspect website tasks.", missing, "Ask the developer to update the website configuration"},
+		{"share", gitx.CodeAccessDenied, "You do not have permission to save changes online.", "", "Run pfly login or ask the website owner"},
+		{"share", gitx.CodePushUnknown, "Could not verify whether your changes were saved online.", "", "Check the online version"},
+		{"share", gitx.CodeGitCommand, "Could not share your website.", "blocked by hook", "try again with --verbose"},
+	} {
+		t.Run(tc.args+"/"+tc.code, func(t *testing.T) {
+			t.Parallel()
+			f := publishFixture(t)
+			before := f.git("rev-parse", "HEAD")
+			args := strings.Fields(tc.args)
+			diagnostic := tc.details
+			switch tc.code {
+			case misex.CodeMiseTasksFailed:
+				f.write("mise.toml", "[tools]\n")
+			case gitx.CodeAccessDenied:
+				f.write(filepath.Join(f.bare, "hooks/pre-receive"), "#!/bin/sh\necho 'permission denied password=secret-example' >&2\nexit 1\n")
+				diagnostic = "permission to push this branch"
+			case gitx.CodePushUnknown:
+				diagnostic = "Could not verify the push"
+			case gitx.CodeGitCommand:
+				f.write("edit", "unsaved")
+				f.git("add", "edit")
+				f.write(".git/hooks/pre-commit", "#!/bin/sh\necho 'blocked by hook' >&2\nexit 1\n")
+			}
+			var machine string
+			for _, flags := range [][]string{nil, {"--verbose"}, {"--json"}, {"--json", "--verbose"}} {
+				if tc.code == gitx.CodeDirtyWorktree {
+					if args[0] == "publish" {
+						f.publish("authorization_required")
+					}
+					f.write("edit", "unsaved")
+				}
+				status := f.git("status", "--porcelain")
+				app, out, diag := newIsolatedApp(f.env, f.dir, &spyBrowser{}, &spyAuthService{})
+				if tc.code == gitx.CodePushUnknown {
+					app.Runner = &interruptedPush{Runner: app.Runner, mode: "before", cancel: func() {}}
+				}
+				code := ExecuteCommand(NewRootCommand(app), app, append(args, flags...))
+				if code != 1 || strings.Contains(out.String()+diag.String(), "secret-example") ||
+					f.git("rev-parse", "HEAD") != before || f.git("status", "--porcelain") != status {
+					t.Fatalf("%v: unexpected exit or side effect: %d %s %s", flags, code, out, diag)
+				}
+				f.checkPublished(f.base, f.base, "draft", 0)
+				if args[0] == "publish" {
+					if err := os.Remove(filepath.Join(f.dir, "edit")); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tc.code == gitx.CodeGitCommand && strings.Contains(out.String()+diag.String(), "reported problem") != app.Flags.JSON {
+					t.Fatalf("%v: incorrect save recovery: %s %s", flags, out, diag)
+				}
+				if app.Flags.JSON {
+					assertJSONError(t, out.String(), args[0], tc.code, tc.message, tc.details)
+					if machine != "" && machine != out.String() || !app.Flags.Verbose && diag.Len() != 0 {
+						t.Fatalf("%v: unexpected JSON or stderr: %s %s", flags, out, diag)
+					}
+					machine = out.String()
+					continue
+				}
+				if out.Len() != 0 || strings.Count(diag.String(), "Error: ") != 1 || strings.Count(diag.String(), tc.action) != 1 ||
+					strings.Contains(diag.String(), diagnostic) != app.Flags.Verbose {
+					t.Fatalf("%v: stdout %q, stderr %q", flags, out, diag)
+				}
+				if !app.Flags.Verbose {
+					assertNoGitOrMiseJargon(t, diag.String())
+				}
+			}
+		})
+	}
+}
+
+func TestOnlineSaveGuidance(t *testing.T) {
+	for _, tc := range []struct{ command, code, recovery, reason, action string }{
+		{"publish", gitx.CodeAccessDenied, "Check your permission to publish.", "permission to save changes online", "pfly login"},
+		{"share", gitx.CodePushRejected, "Check your connection.", "online changes were rejected", "Check your connection"},
+		{"publish", gitx.CodePushUnknown, "Check the online revision and run pfly sync.", "whether your changes were saved online", "Check the online revision"},
+		{"publish", gitx.CodeSyncRequired, "Run pfly sync and review your working version before publishing.", "Online changes need your review", "pfly sync"},
+		{"share", gitx.CodeSyncRequired, "Run pfly sync, review the changes and run pfly share again.", "Online changes need your review", "pfly sync"},
+	} {
+		r := newDeploymentReport()
+		r.Recovery = tc.recovery
+		var diag bytes.Buffer
+		err := r.render(output.New(output.Options{Stderr: &diag}), tc.command, NewError(tc.code, "Save failed."))
+		if err == nil || strings.Count(diag.String(), "Error: ") != 1 || !strings.Contains(diag.String(), tc.reason) ||
+			strings.Count(diag.String(), tc.action) != 1 || !strings.Contains(diag.String(), tc.recovery) {
+			t.Errorf("%s %s: %s", tc.command, tc.code, diag.String())
 		}
 	}
 }

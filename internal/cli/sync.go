@@ -34,16 +34,11 @@ func newSyncCommand(app *App) *cobra.Command {
 			defer w.Close()
 			result, err := w.git.Sync(ctx, w.root)
 			report := syncReport{SyncResult: result}
+			var setupErr error
 			if result.Changed && (result.Recovery == "" || result.MergeAborted) {
-				if setupErr := w.prepareSync(ctx, result); setupErr != nil {
-					detail := translateError(setupErr, misex.CodeMiseCommand, "Could not prepare the updated workspace.")
-					report.SetupError = &output.ErrorDetail{Code: detail.Code, Message: detail.Message, Details: detail.Details}
-					if err == nil {
-						err = detail
-					}
-				}
+				setupErr = w.prepareSync(ctx, result)
 			}
-			return report.render(app.Printer, err)
+			return report.render(app.Printer, err, setupErr)
 		},
 	}
 	cmd.Flags().StringVar(&dir, "dir", "", "Path inside your website workspace")
@@ -61,9 +56,19 @@ func (w *lockedWorkspace) prepareSync(ctx context.Context, result gitx.SyncResul
 	return w.mise.PrepareWorkspace(ctx, w.root)
 }
 
-func (r syncReport) render(p *output.Printer, err error) error {
+func (r syncReport) render(p *output.Printer, err, setupErr error) error {
 	failure := translateError(err, gitx.CodeGitCommand, "Could not sync your working version.")
+	setup := translateError(setupErr, misex.CodeMiseCommand, "Could not prepare the updated workspace.")
+	if setup != nil {
+		r.SetupError = &output.ErrorDetail{Code: setup.Code, Message: setup.Message, Details: setup.Details}
+		if failure == nil {
+			failure = setup
+		}
+	}
 	if failure != nil {
+		normalized := *failure
+		failure = &normalized
+		failure.recovery = r.Recovery
 		if errors.Is(err, gitx.ErrSyncConflict) {
 			failure.Message, failure.Details = "Your changes conflict with online changes.", ""
 		}
@@ -92,11 +97,12 @@ func (r syncReport) render(p *output.Printer, err error) error {
 	for _, path := range r.ConflictingFiles {
 		p.Notice(fmt.Sprintf("Conflicting file %q", path))
 	}
-	if r.Recovery != "" {
-		p.Notice(r.Recovery)
-	}
-	if r.SetupError != nil && r.FailedSource != "" {
-		p.Notice(r.SetupError.Message)
+	if setup != nil && err != nil {
+		display := presentError("sync", setupErr, setup, "", p.IsVerbose())
+		p.Notice(display.message)
+		if display.details != "" {
+			p.Verbosef("%s", display.details)
+		}
 	}
 	return failure
 }

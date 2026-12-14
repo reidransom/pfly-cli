@@ -33,9 +33,11 @@ func (r *syncTools) Run(ctx context.Context, spec execx.Spec) (execx.Result, err
 
 func TestSyncWorkspace(t *testing.T) {
 	requireRealGitAndMise(t)
-	for _, mode := range []string{"unchanged", "updated", "install failure", "symlink", "partial", "partial install failure"} {
-		t.Run(mode, func(t *testing.T) {
+	for _, scenario := range []string{"unchanged", "updated", "install failure", "symlink", "partial",
+		"partial install failure", "partial install failure/human", "partial install failure/verbose"} {
+		t.Run(scenario, func(t *testing.T) {
 			t.Parallel()
+			mode, format, _ := strings.Cut(scenario, "/")
 			env := isolatedToolEnv(t, t.TempDir())
 			bare := createBareFixtureRepo(t, env, "site", "[tools]\n")
 			parent := t.TempDir()
@@ -85,6 +87,26 @@ func TestSyncWorkspace(t *testing.T) {
 			app, out, diag := newIsolatedApp(env, parent, &spyBrowser{}, &spyAuthService{})
 			runner := &syncTools{Runner: app.Runner, fail: strings.Contains(mode, "failure")}
 			app.Runner = runner
+			if format != "" {
+				args := []string{"sync", "--dir", "site/nested"}
+				wantDetails := 0
+				if format == "verbose" {
+					args = append(args, "--verbose")
+					wantDetails = 1
+				}
+				code := ExecuteCommand(NewRootCommand(app), app, args)
+				if code != 1 || !strings.Contains(out.String(), "Updated draft") || strings.Contains(diag.String(), "private-token") ||
+					strings.Count(diag.String(), "DASH_API_TOKEN=[REDACTED]") != wantDetails {
+					t.Fatalf("partial sync: %d %s %s", code, out, diag)
+				}
+				for _, want := range []string{`Conflicting file "index.html"`, "Error: Your changes conflict with online changes.",
+					"Your saved work is intact. Reconcile", "Could not install required tools. Check your connection"} {
+					if strings.Count(diag.String(), want) != 1 {
+						t.Errorf("expected %q once: %s", want, diag)
+					}
+				}
+				return
+			}
 			code := ExecuteCommand(NewRootCommand(app), app, []string{"sync", "--json", "--verbose", "--dir", "site/nested"})
 			var got struct {
 				OK      bool
@@ -111,7 +133,8 @@ func TestSyncWorkspace(t *testing.T) {
 			} else if got.After != remote || got.OK != (!runner.fail && mode != "symlink") {
 				t.Fatalf("unexpected result %s", out)
 			}
-			if runner.fail && (got.SetupError == nil || got.SetupError.Code != misex.CodeMiseInstall) ||
+			if runner.fail && (got.SetupError == nil || got.SetupError.Code != misex.CodeMiseInstall ||
+				got.SetupError.Message != "Could not install required tools." || got.SetupError.Details != "DASH_API_TOKEN=[REDACTED]") ||
 				mode == "symlink" && got.Error.Code != misex.CodeMissingMiseTOML {
 				t.Fatalf("expected setup error: %s", out)
 			}

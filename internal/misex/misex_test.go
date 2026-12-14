@@ -330,6 +330,37 @@ func TestListTasks(t *testing.T) {
 	})
 }
 
+func TestCheckDeployTask(t *testing.T) {
+	root := t.TempDir()
+	listing := func(dir string) string {
+		return fmt.Sprintf(`[{"name":"deploy","source":%q}]`, filepath.Join(dir, "mise.toml"))
+	}
+	for _, tc := range []struct {
+		name, stdout string
+		runErr, want error
+	}{
+		{"root", listing(root), nil, nil},
+		{"absent", "[]", nil, ErrDeployTaskMissing},
+		{"inherited", listing(filepath.Dir(root)), nil, ErrDeployTaskMissing},
+		{"failed", "", errors.New("listing failed"), ErrMiseTasksFailed},
+		{"malformed", "[", nil, ErrMiseTasksFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &fakeRunner{fn: func(context.Context, execx.Spec) (execx.Result, error) {
+				return execx.Result{Stdout: tc.stdout}, tc.runErr
+			}}
+			err := New(Options{Runner: runner}).CheckDeployTask(t.Context(), root)
+			if !errors.Is(err, tc.want) || errors.Is(err, ErrDeployTaskMissing) != (tc.want == ErrDeployTaskMissing) {
+				t.Fatalf("want %v, got %v", tc.want, err)
+			}
+			var taskErr *Error
+			if err != nil && (!errors.Is(err, ErrMiseTasksFailed) || !errors.As(err, &taskErr) || taskErr.Code != CodeMiseTasksFailed) {
+				t.Fatalf("lost task failure code or sentinel: %#v", err)
+			}
+		})
+	}
+}
+
 func TestRunPreview_ValidJSONIgnoresStderr(t *testing.T) {
 	repoRoot := t.TempDir()
 	runner := &fakeRunner{

@@ -23,15 +23,16 @@ const (
 
 // Sentinel errors for programmatic matching with errors.Is.
 var (
-	ErrMissingMiseTOML  = errors.New("root mise.toml not found")
-	ErrMiseTrustFailed  = errors.New("mise trust failed")
-	ErrMiseInstall      = errors.New("mise install failed")
-	ErrMiseTasksFailed  = errors.New("mise tasks failed")
-	ErrDeployFailed     = errors.New("deploy task failed")
-	ErrDeployUnverified = errors.New("deployment could not be verified")
-	ErrPreviewFailed    = errors.New("preview task failed")
-	ErrStatusFailed     = errors.New("status task failed")
-	ErrMiseCommand      = errors.New("mise command failed")
+	ErrMissingMiseTOML   = errors.New("root mise.toml not found")
+	ErrMiseTrustFailed   = errors.New("mise trust failed")
+	ErrMiseInstall       = errors.New("mise install failed")
+	ErrMiseTasksFailed   = errors.New("mise tasks failed")
+	ErrDeployTaskMissing = errors.New("root deploy task not found")
+	ErrDeployFailed      = errors.New("deploy task failed")
+	ErrDeployUnverified  = errors.New("deployment could not be verified")
+	ErrPreviewFailed     = errors.New("preview task failed")
+	ErrStatusFailed      = errors.New("status task failed")
+	ErrMiseCommand       = errors.New("mise command failed")
 )
 
 // Error is a structured mise execution error carrying a stable machine code,

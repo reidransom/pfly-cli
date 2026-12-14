@@ -21,6 +21,7 @@ type deploymentReport struct {
 	Recovery           string              `json:"recovery,omitempty"`
 	Plan               *publishPlan        `json:"plan,omitempty"`
 	Error              *output.ErrorDetail `json:"error,omitempty"`
+	humanRecovery      string
 }
 
 func newDeploymentReport() deploymentReport {
@@ -39,6 +40,13 @@ func (w *lockedWorkspace) prepareDeploy(ctx context.Context) error {
 
 func (w *lockedWorkspace) verifyDeploy(ctx context.Context, expected gitx.Snapshot) error {
 	return w.git.VerifyDeploy(ctx, w.root, expected)
+}
+
+func (r *deploymentReport) recordSaveFailure(err error, action string) {
+	if errors.Is(err, gitx.ErrGitCommand) {
+		r.Recovery = "Review the changes in your workspace and resolve the reported problem before " + action + " again."
+		r.humanRecovery = "Review the changes in your workspace and try again with --verbose for troubleshooting details."
+	}
 }
 
 // Record the hosting outcome independently of Git progress and later cleanup.
@@ -119,7 +127,7 @@ func (r deploymentReport) render(p *output.Printer, command string, err error) e
 	if failure == nil {
 		return nil
 	}
-	display := presentError(command, err, failure, r.Recovery, p.IsVerbose())
+	display := presentError(command, err, failure, firstNonEmpty(r.humanRecovery, r.Recovery), p.IsVerbose())
 	if err := p.Error(command, failure.Code, display.message, display.details); err != nil {
 		return err
 	}

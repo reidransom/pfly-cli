@@ -17,6 +17,7 @@ type CLIError struct {
 	ExitCode int
 	Silent   bool
 	Err      error
+	recovery string
 }
 
 // NewError creates a CLIError with ExitCode 1.
@@ -96,6 +97,9 @@ func presentError(command string, cause error, failure *CLIError, recovery strin
 	if display.message == "" {
 		display.message = "Could not complete the command."
 	}
+	if command != "doctor" {
+		display.workspaceGuidance(command, cause, failure.Code)
+	}
 	if !verbose && command != "doctor" {
 		return display
 	}
@@ -105,17 +109,114 @@ func presentError(command string, cause error, failure *CLIError, recovery strin
 	if display.details == "" {
 		var original *CLIError
 		var gitErr *gitx.Error
+		var miseErr *misex.Error
 		switch {
 		case errors.As(cause, &original) && original.Details != "":
 			display.details = original.Details
 		case errors.As(cause, &gitErr):
 			display.details = firstNonEmpty(gitErr.Details, gitErr.Message)
+		case errors.As(cause, &miseErr):
+			display.details = firstNonEmpty(miseErr.Details, miseErr.Message)
 		}
 	}
-	if display.details == display.message {
+	if display.details == display.message || display.details == failure.Message {
 		display.details = ""
 	}
 	return display
+}
+
+func (d *humanError) workspaceGuidance(command string, cause error, code string) {
+	// Keep the more specific recovery supplied by the operation when available.
+	var next string
+	switch code {
+	case gitx.CodeDirtyWorktree:
+		d.message = "Your website has unsaved local changes."
+		switch command {
+		case "open", "preview":
+			next = "Save or set aside your edits before switching working versions."
+		case "sync":
+			next = "Save your edits before syncing."
+		case "publish":
+			next = "Run pfly publish to review a new publication plan."
+		default:
+			next = "Review your edits before trying again."
+		}
+	case gitx.CodeInvalidBranchName:
+		if command == "open" || command == "preview" {
+			next = "Choose a non-live name such as preview."
+			break
+		}
+		fallthrough
+	case gitx.CodeDetachedHead:
+		d.message = "Open a non-live working version before continuing."
+	case gitx.CodeWorkspaceBusy:
+		d.message = "Another website operation is running. Try again when it finishes."
+	case gitx.CodeOperationInProgress:
+		if command != "sync" || d.recovery == "" {
+			d.message = "An earlier update did not finish. Ask the developer to inspect the workspace before continuing."
+		}
+	case gitx.CodeWorkspaceChanged:
+		d.message = "The workspace changed unexpectedly. Check pfly status before trying again."
+	case gitx.CodeDefaultBranchMismatch:
+		d.message = "The live version is misconfigured. Ask the developer to finish setting up the website."
+	case gitx.CodeRemoteMainMissing:
+		d.message = "The live version is missing online. Ask the developer to finish setting up the website."
+	case gitx.CodePushDestination:
+		var gitErr *gitx.Error
+		if command != "publish" || errors.As(cause, &gitErr) {
+			d.message = "The online address is misconfigured. Ask the developer to check the website setup."
+		}
+	case gitx.CodeNoOrigin:
+		d.message = "The online address is missing. Ask the developer to check the website setup."
+	case gitx.CodeIdentityMissing:
+		d.message = "You need a name and email to save changes. Run pfly login or ask the developer to set them up."
+	case gitx.CodeSyncRequired:
+		d.message = "Online changes need your review."
+		next = "Run pfly sync and review your working version before trying again."
+	case gitx.CodeAccessDenied:
+		d.message = "You do not have permission to save changes online."
+		if command != "share" || d.recovery == "" {
+			d.message += " Run pfly login or ask the website owner for access."
+		}
+	case gitx.CodePushRejected:
+		d.message = "Your online changes were rejected."
+		next = "Ask the website owner to check your access before trying again."
+	case gitx.CodePushUnknown:
+		d.message = "Could not verify whether your changes were saved online."
+		next = "Check the online version before trying again."
+	case gitx.CodeSyncConflict:
+		d.message = "Your changes conflict with online changes."
+		next = "Ask the developer to help reconcile the changes before syncing again."
+	case misex.CodeMissingMiseTOML:
+		d.message = "The website configuration is missing. Ask the developer to restore it."
+	case misex.CodeMiseTasksFailed:
+		if errors.Is(cause, misex.ErrDeployTaskMissing) {
+			d.message = "This website is not set up for sharing or publishing yet. Ask the developer to update the website configuration."
+		} else {
+			d.message = "Could not check the website setup. Ask the developer to check the website configuration."
+		}
+	case gitx.CodeInvalidRepoTarget:
+		next = "Check the website name or address with the developer."
+	case gitx.CodeRepoMismatch, gitx.CodeTargetNotEmpty:
+		next = "Choose an empty folder for this website."
+	case gitx.CodeNotGitRepo, "workspace_error":
+		next = "Open your website folder and try again."
+	case "invalid_origin":
+		next = "Check the account address and try again."
+	case "login_failed", "logout_failed":
+		next = "Check your connection and try again. If the problem continues, ask the developer for help."
+	case "bootstrap_failed", misex.CodeMiseInstall:
+		next = "Check your connection or ask the developer to help finish setup."
+	case misex.CodePreviewFailed:
+		next = "Ask the developer to check the Local Preview setup."
+	case misex.CodeMiseTrustFailed, misex.CodeStatusFailed:
+		next = "Ask the developer to check the website setup."
+	case gitx.CodeGitCommand, misex.CodeMiseCommand:
+		next = "Try again with --verbose for troubleshooting details."
+	}
+	if next != "" && d.recovery == "" {
+		d.message += " " + next
+	}
 }
 
 func translateError(err error, fallbackCode, fallbackMessage string) *CLIError {

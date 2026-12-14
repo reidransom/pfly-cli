@@ -229,7 +229,8 @@ func (c *Client) CheckDeployTask(ctx context.Context, repoRoot string) error {
 			return nil
 		}
 	}
-	return newError(CodeMiseTasksFailed, ErrMiseTasksFailed, "Ask the developer to add a deployment task to the website configuration.", "")
+	return newError(CodeMiseTasksFailed, errors.Join(ErrMiseTasksFailed, ErrDeployTaskMissing),
+		"Ask the developer to add a deployment task to the website configuration.", "")
 }
 
 // ListTasks runs `mise tasks --json` in repoRoot and returns the declared task names.

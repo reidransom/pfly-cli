@@ -62,9 +62,7 @@ func (a *App) share(ctx context.Context, r *deploymentReport, dir, message strin
 		r.Revision = saved.Revision
 	}
 	if err != nil {
-		if errors.Is(err, gitx.ErrGitCommand) {
-			r.Recovery = "Review the changes in your workspace and resolve the reported problem before sharing again."
-		}
+		r.recordSaveFailure(err, "sharing")
 		return err
 	}
 	r.Push, err = w.git.Push(ctx, w.root, saved, true)
@@ -82,6 +80,9 @@ func (a *App) share(ctx context.Context, r *deploymentReport, dir, message strin
 			r.Recovery = "Run pfly login or ask the website owner for permission to save changes online."
 		default:
 			r.Recovery = "Check the working version and your connection before running pfly share again."
+			if errors.Is(err, gitx.ErrPushUnknown) {
+				r.humanRecovery = "Check the online version and your connection before running pfly share again."
+			}
 		}
 		return err
 	}

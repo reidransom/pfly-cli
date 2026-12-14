@@ -258,8 +258,11 @@ func ExecuteCommand(root *cobra.Command, app *App, args []string) int {
 	if jsonMode {
 		_ = printer.Error(cmdName, code, cliErr.Error(), cliErr.Details)
 	} else {
-		display := presentError(cmdName, err, cliErr, "", verboseMode)
+		display := presentError(cmdName, err, cliErr, cliErr.recovery, verboseMode)
 		_ = printer.Error(cmdName, code, display.message, display.details)
+		if display.recovery != "" {
+			printer.Notice(display.recovery)
+		}
 	}
 	return cliErr.EffectiveExitCode()
 }
