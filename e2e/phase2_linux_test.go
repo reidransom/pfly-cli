@@ -38,6 +38,9 @@ func TestPhase2TerminalConsent(t *testing.T) {
 	w.write(dir, "index.md", "# Ready\n")
 	w.git(dir, "commit", "-am", "Review this")
 	rev := w.git(dir, "rev-parse", "HEAD")
+	review := "Ready to publish your website.\n\nWorking version: preview\nRevision: " + rev[:7] + " — Review this\n" +
+		"Live Website: " + liveURL + "\n\nThese changes will become publicly visible.\n" +
+		"Publish this revision to the Live Website? [y/N]\n"
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	for _, answer := range []string{"\n", "yes\n"} {
@@ -47,21 +50,22 @@ func TestPhase2TerminalConsent(t *testing.T) {
 		cmd := exec.CommandContext(ctx, pflyBinaryPath, "publish")
 		cmd.Dir, cmd.Env, cmd.Stdin = dir, w.env, tty
 		out, err := cmd.CombinedOutput()
-		assertNoSecrets(t, "publish", string(out), "fixture-secret")
-		for _, term := range []string{liveURL, rev, w.base, "Review this", "[y/N]"} {
-			if !strings.Contains(string(out), term) {
-				t.Fatalf("missing %q in %s", term, out)
-			}
+		text := string(out)
+		assertNoSecrets(t, "publish", text, "fixture-secret")
+		if !strings.Contains(text, review) || strings.Contains(text, "Live base:") ||
+			strings.Contains(text, rev) || strings.Contains(text, w.base) {
+			t.Fatalf("unexpected publication review: %s", text)
 		}
 		if answer == "\n" {
-			if err == nil || !strings.Contains(string(out), "Publication cancelled.") {
-				t.Fatal(string(out))
+			if err == nil || !strings.Contains(text, "Publication cancelled.") {
+				t.Fatal(text)
 			}
 			w.state(dir, w.base, "")
 			w.log("attempts", "")
+			w.log("releases", "")
 		} else {
-			if err != nil || !strings.Contains(string(out), "Your Live Website has been published.") {
-				t.Fatal(string(out))
+			if err != nil || !strings.Contains(text, "Your Live Website has been published.") {
+				t.Fatal(text)
 			}
 			w.state(dir, rev, "")
 			w.log("releases", liveURL+" "+rev+"\n")

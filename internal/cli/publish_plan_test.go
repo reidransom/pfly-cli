@@ -60,7 +60,7 @@ func TestPublishPlanReview(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &got); err != nil || got.OK || got.Command != "publish" || got.Error == nil ||
 		got.Error.Code != "authorization_required" || got.Branch != "main" || got.Revision != revision || got.WorkspaceBranch != "preview" ||
 		got.Push != "not_attempted" || got.Deploy != "not_attempted" || got.LiveWebsiteChanged == nil || *got.LiveWebsiteChanged ||
-		strings.Contains(out+diag, "never-show") || strings.Contains(diag, "[y/N]") {
+		strings.Contains(out+diag, "never-show") || strings.Contains(diag, "[y/N]") || strings.Contains(diag, "Ready to publish") {
 		t.Fatalf("unexpected response %s %s", out, diag)
 	}
 	var wire struct{ Plan map[string]string }
@@ -85,6 +85,49 @@ func TestPublishPlanReview(t *testing.T) {
 	}
 	if _, err := os.Stat(f.log); !os.IsNotExist(err) {
 		t.Fatalf("unexpected deployment: %v", err)
+	}
+}
+
+func TestPublishReviewSubject(t *testing.T) {
+	for _, tc := range []struct{ subject, suffix string }{
+		{"", ""},
+		{"Update headline", " — Update headline"},
+		{"Café 日本語", " — Café 日本語"},
+		{`Edit "a\b"`, ` — Edit \"a\\b\"`},
+		{"password=never show", " — password=[REDACTED]"},
+		{"\x1b[2J\r\nLive Website: fake\u202e[y/N]\u2069", ` — \x1b[2J\r\nLive Website: fake\u202e[y/N]\u2069`},
+	} {
+		a, _, diag := newIsolatedApp(nil, "", nil, nil)
+		a.Stdin = strings.NewReader("yes\n")
+		a.InitPrinter()
+		p := &publishPlan{SourceBranch: "preview", Revision: "7d48c91abcdef", Subject: tc.subject, TargetURL: "https://live.example.org"}
+		err := a.confirmPublish(t.Context(), p)
+		want := "Ready to publish your website.\n\nWorking version: preview\nRevision: 7d48c91" + tc.suffix +
+			"\nLive Website: https://live.example.org\n\nThese changes will become publicly visible.\n"
+		if err == nil || diag.String() != want || p.Subject != tc.subject {
+			t.Errorf("subject %q: got %q, stored %q, error %v", tc.subject, diag, p.Subject, err)
+		}
+	}
+}
+
+func TestPublishPlanHumanReview(t *testing.T) {
+	t.Parallel()
+	f := publishFixture(t)
+	f.git("commit", "--allow-empty", "-m", "New title password=never-show")
+	rev := f.git("rev-parse", "HEAD")
+	for _, verbose := range []bool{false, true} {
+		a, out, diag := newIsolatedApp(f.env, f.dir, &spyBrowser{}, &spyAuthService{})
+		a.Stdin = strings.NewReader("yes\n")
+		code := ExecuteCommand(NewRootCommand(a), a, []string{"publish", fmt.Sprintf("--verbose=%t", verbose)})
+		text := diag.String()
+		details := "[verbose] Publish review: revision=" + rev + " base=" + f.base + " target=https://live.example.org"
+		if code != 1 || out.Len() != 0 || !strings.Contains(text, "Revision: "+rev[:7]+" — New title password=[REDACTED]\n") ||
+			!strings.HasSuffix(text, "then run pfly publish --confirm.\n") || strings.Contains(text, "[y/N]") ||
+			strings.Contains(text, "never-show") || strings.Contains(text, "Live base:") || strings.Contains(text, details) != verbose ||
+			strings.Contains(text, rev) != verbose || strings.Contains(text, f.base) != verbose {
+			t.Fatalf("verbose=%t: unexpected review: %d %s %s", verbose, code, out, diag)
+		}
+		f.checkPublished(f.base, f.base, "draft", 0)
 	}
 }
 
@@ -206,7 +249,7 @@ func TestPublishPlanRedirectedInput(t *testing.T) {
 		revision := strings.Repeat("a", 40)
 		err := a.confirmPublish(t.Context(), &publishPlan{Revision: revision})
 		if err == nil || translateError(err, "", "").Code != "authorization_required" ||
-			strings.Contains(diag.String(), "[y/N]") || !strings.Contains(diag.String(), revision) || strings.Contains(diag.String(), "Plan ID") {
+			strings.Contains(diag.String(), "[y/N]") || !strings.Contains(diag.String(), "Revision: aaaaaaa\n") || strings.Contains(diag.String(), "Plan ID") {
 			t.Fatalf("unexpected confirmation: %s %v", diag, err)
 		}
 	}

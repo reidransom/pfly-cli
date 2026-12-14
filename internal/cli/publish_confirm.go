@@ -4,19 +4,33 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
+
+	"github.com/reidransom/pfly-cli/internal/output"
 )
 
 func (a *App) confirmPublish(ctx context.Context, p *publishPlan) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	a.Printer.Verbosef("Publish review: revision=%s base=%s target=%s", p.Revision, p.BaseRevision, p.TargetURL)
 	if !a.Printer.IsJSON() {
-		a.Printer.Notice(fmt.Sprintf("Working version: %s\nRevision: %s %q\nLive base: %s\nLive Website: %s",
-			p.SourceBranch, p.Revision, p.Subject, p.BaseRevision, p.TargetURL))
+		revision := shortRevision(p.Revision)
+		if p.Subject != "" {
+			quoted := strconv.Quote(output.Redact(p.Subject))
+			revision += " — " + quoted[1:len(quoted)-1]
+		}
+		a.Printer.Notice(fmt.Sprintf(`Ready to publish your website.
+
+Working version: %s
+Revision: %s
+Live Website: %s
+
+These changes will become publicly visible.`, p.SourceBranch, revision, p.TargetURL))
 	}
 	in, ok := a.Stdin.(*os.File)
 	if a.Printer.IsJSON() || !ok || !term.IsTerminal(int(in.Fd())) {
