@@ -242,10 +242,12 @@ func TestShareDeployRetry(t *testing.T) {
 	} {
 		f.env = execx.MergeEnv(f.env, "SHARE_MODE="+tc.mode)
 		got := f.report(tc.want)
+		if tc.want != "" {
+			checkDeployFailure(t, tc.mode, got)
+		}
 		if got.CommitCreated != (revision == "") || got.Push != tc.push || got.Deploy != tc.deploy ||
 			got.Revision != f.git("rev-parse", "HEAD") || got.Revision != runGitOrFail(t, f.env, f.bare, "rev-parse", "preview") ||
 			revision != "" && got.Revision != revision || f.git("log", "-1", "--format=%s") != "Update website" ||
-			tc.want != "" && (got.LiveWebsiteChanged != nil || got.URL != "" || !strings.Contains(got.Recovery, "pfly status")) ||
 			tc.want == "" && (got.LiveWebsiteChanged == nil || *got.LiveWebsiteChanged || got.URL != "https://preview.example.org") {
 			t.Fatalf("unexpected result after %s: %+v", tc.mode, got)
 		}
@@ -257,15 +259,34 @@ func TestShareDeployRetry(t *testing.T) {
 	}
 }
 
+func checkDeployFailure(t *testing.T, mode string, got deploymentReport) {
+	t.Helper()
+	message := "The deployment task failed."
+	switch mode {
+	case "invalid":
+		message = "The deployment task did not return one JSON object."
+	case "wrong":
+		message = "The published address did not match the reviewed Live Website."
+	}
+	if got.LiveWebsiteChanged != nil || got.URL != "" || got.Recovery != statusRecovery || got.Error.Message != message || got.Error.Details != "" {
+		t.Fatalf("%s: unexpected report %+v, error %+v", mode, got, got.Error)
+	}
+}
+
 func TestShareHumanFailure(t *testing.T) {
 	t.Parallel()
 	f := newShareFixture(t, "preview")
-	f.env = execx.MergeEnv(f.env, "SHARE_MODE=failed")
-	code, out, diag := f.run()
-	if code == 0 || !strings.Contains(out, "Saved your changes online") || !strings.Contains(diag, "pfly status") ||
-		!strings.Contains(diag, "failed") || strings.Contains(out+diag, "Live Website has not changed") ||
-		strings.Contains(out+diag, "https://") {
-		t.Fatalf("unexpected human failure: %d %s %s", code, out, diag)
+	f.write("edit", "draft")
+	for _, tc := range []struct{ mode, progress, message string }{
+		{"failed", "✓ Saved your website revision.\n✓ Saved your changes online.\n", "Could not update your Shared Preview."},
+		{"invalid", "✓ Your changes are already online.\n", "Could not confirm whether your Shared Preview was updated."},
+	} {
+		f.env = execx.MergeEnv(f.env, "SHARE_MODE="+tc.mode)
+		code, out, diag := f.run()
+		if code != 1 || out != tc.progress || !strings.HasSuffix(diag, "Error: "+tc.message+"\n"+statusRecovery+"\n") ||
+			strings.Count(diag, "Error: ") != 1 || strings.Contains(diag, "https://") || f.git("rev-parse", "HEAD^") != f.base {
+			t.Fatalf("unexpected human failure: %d %s %s", code, out, diag)
+		}
+		assertNoGitOrMiseJargon(t, out+diag)
 	}
-	assertNoGitOrMiseJargon(t, out+diag)
 }

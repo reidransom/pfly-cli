@@ -41,6 +41,7 @@ type approvalRunner struct {
 	f                                        *shareFixture
 	mode, intent                             string
 	plan                                     *publishPlan
+	cancel                                   context.CancelFunc
 	approvals, switches, pushes, deployments int
 }
 
@@ -97,6 +98,11 @@ func (r *approvalRunner) Run(ctx context.Context, spec execx.Spec) (execx.Result
 			return execx.Result{Stdout: `{"mode":"publish","secret":"secret-example"}`}, nil
 		case "denied":
 			return execx.Result{Stderr: "r2ware: live publication denied\n", ExitCode: 1}, nil
+		case "expired":
+			return execx.Result{Stderr: "r2ware: live publication approval expired\n", ExitCode: 1}, nil
+		case "cancelled":
+			r.cancel()
+			return execx.Result{}, context.Canceled
 		case "changed base":
 			r.f.git("push", "origin", "HEAD:refs/heads/main")
 		case "stale":
@@ -123,39 +129,91 @@ func (r *approvalRunner) Run(ctx context.Context, spec execx.Spec) (execx.Result
 	return res, err
 }
 
-func (r *approvalRunner) publish(want string) deploymentReport {
+func (r *approvalRunner) run(flags ...string) (int, string, string) {
 	t := r.f.t
 	t.Helper()
 	a, out, diag := newIsolatedApp(r.f.env, r.f.dir, &spyBrowser{}, &spyAuthService{})
 	r.Runner = a.Runner
 	a.Runner = r
-	args := []string{"publish", "--json", "--verbose"}
+	root := NewRootCommand(a)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	r.cancel = cancel
+	root.SetContext(ctx)
+	args := append([]string{"publish"}, flags...)
 	if r.plan != nil {
 		args = append(args, "--confirm")
 	}
-	code := ExecuteCommand(NewRootCommand(a), a, args)
-	var got deploymentReport
-	if err := json.Unmarshal(out.Bytes(), &got); err != nil || (code == 0) != (want == "") || (got.Error == nil) != (want == "") || got.Error != nil && got.Error.Code != want {
-		t.Fatalf("want %q, got %s %s", want, out, diag)
-	}
-	switch want {
-	case "approval_unavailable":
-		assertJSONError(t, out.String(), "publish", want, "Could not verify publication approval. Update git-credential-r2ware or sign in again with pfly login, then review the plan again.", "")
-	case "push_destination_mismatch":
-		assertJSONError(t, out.String(), "publish", want, "Ask the developer to configure the website's HTTPS repository URL as /git/<site>.git without credentials.", "")
-	}
+	code := ExecuteCommand(root, a, args)
 	output := out.String() + diag.String() + r.f.git("config", "--list")
-	for _, secret := range []string{firstID, retryID, "secret-example", "X-R2ware-Publish-Intent"} {
+	for _, secret := range []string{firstID, retryID, "secret-example", "X-R2ware-Publish-Intent", "repository_path", "team.r2ware.dev/git/site"} {
 		if strings.Contains(output, secret) {
 			t.Fatal("unexpected approval material in output or config")
 		}
 	}
+	return code, out.String(), diag.String()
+}
+
+func (r *approvalRunner) publish(want string) deploymentReport {
+	t := r.f.t
+	t.Helper()
+	code, out, diag := r.run("--json", "--verbose")
+	var got deploymentReport
+	if err := json.Unmarshal([]byte(out), &got); err != nil || (code == 0) != (want == "") || (got.Error == nil) != (want == "") || got.Error != nil && got.Error.Code != want {
+		t.Fatalf("want %q, got %s %s", want, out, diag)
+	}
 	return got
 }
 
-func TestPublishInvalidDestination(t *testing.T) {
-	r := &approvalRunner{f: publishFixture(t), mode: "destination"}
-	r.publish("push_destination_mismatch")
+func TestPublishApprovalErrors(t *testing.T) {
+	for _, tc := range []struct{ mode, code, message, technical string }{
+		{"destination", "push_destination_mismatch", "This workspace's online address is not configured for publishing. Ask the developer to check the website setup.",
+			"Ask the developer to configure the website's HTTPS repository URL as /git/<site>.git without credentials."},
+		{"malformed", "approval_unavailable", "Could not verify publication approval. Run pfly login to sign in again, then review the publication plan again. If the problem continues, ask the developer to check the sign-in tools.",
+			"Could not verify publication approval. Update git-credential-r2ware or sign in again with pfly login, then review the plan again."},
+		{"denied", "approval_denied", "Publication was denied. Review your permissions before trying again.", ""},
+		{"expired", "approval_expired", "Publication approval expired. Review the plan again.", ""},
+		{"cancelled", "publish_cancelled", "Publication cancelled.", ""},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			t.Parallel()
+			f := publishFixture(t)
+			f.env = execx.MergeEnv(f.env, "R2WARE_GIT_NO_BROWSER=1")
+			if tc.mode == "destination" {
+				f.write("edit", "unsaved")
+			}
+			before := f.git("rev-parse", "HEAD")
+			var machine string
+			for _, flags := range [][]string{nil, {"--verbose"}, {"--json"}, {"--json", "--verbose"}} {
+				r := &approvalRunner{f: f, mode: tc.mode}
+				if tc.mode != "destination" {
+					r.plan = r.publish("authorization_required").Plan
+				}
+				exit, out, diag := r.run(flags...)
+				if exit != 1 || r.switches+r.pushes+r.deployments != 0 || (r.approvals == 1) != (r.plan != nil) || f.git("rev-parse", "HEAD") != before {
+					t.Fatalf("%v: unexpected exit or side effect: %d %s %s", flags, exit, out, diag)
+				}
+				f.checkPublished(f.base, f.base, "draft", 0)
+				if slices.Contains(flags, "--json") {
+					assertJSONError(t, out, "publish", tc.code, firstNonEmpty(tc.technical, tc.message), "")
+					if machine != "" && machine != out {
+						t.Fatalf("verbose changed JSON: %s vs %s", machine, out)
+					}
+					machine = out
+					continue
+				}
+				want := "Error: " + tc.message + "\n"
+				if slices.Contains(flags, "--verbose") && tc.technical != "" {
+					want += tc.technical + "\n"
+				}
+				prefix, ok := strings.CutSuffix(diag, want)
+				if out != "" || !ok || len(flags) == 0 && prefix != "" || strings.Contains(prefix, "Error: ") ||
+					tc.technical != "" && strings.Contains(prefix, tc.technical) {
+					t.Fatalf("%v: stdout %q, stderr %q, want %q", flags, out, diag, want)
+				}
+			}
+		})
+	}
 }
 
 func TestPublishApproval(t *testing.T) {

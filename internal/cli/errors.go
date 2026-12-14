@@ -97,7 +97,10 @@ func presentError(command string, cause error, failure *CLIError, recovery strin
 	if display.message == "" {
 		display.message = "Could not complete the command."
 	}
-	if command != "doctor" {
+	hosting := deploymentMessage(command, cause, failure.Code)
+	if hosting != "" {
+		display.message = hosting
+	} else if command != "doctor" {
 		display.workspaceGuidance(command, cause, failure.Code)
 	}
 	if !verbose && command != "doctor" {
@@ -119,8 +122,12 @@ func presentError(command string, cause error, failure *CLIError, recovery strin
 			display.details = firstNonEmpty(miseErr.Details, miseErr.Message)
 		}
 	}
-	if display.details == display.message || display.details == failure.Message {
+	if display.details == display.message {
 		display.details = ""
+	}
+	// Hosting errors can carry technical guidance in the message itself.
+	if hosting != "" && failure.Message != display.message && failure.Message != display.details {
+		display.details = strings.TrimSpace(failure.Message + "\n" + display.details)
 	}
 	return display
 }
@@ -162,10 +169,7 @@ func (d *humanError) workspaceGuidance(command string, cause error, code string)
 	case gitx.CodeRemoteMainMissing:
 		d.message = "The live version is missing online. Ask the developer to finish setting up the website."
 	case gitx.CodePushDestination:
-		var gitErr *gitx.Error
-		if command != "publish" || errors.As(cause, &gitErr) {
-			d.message = "The online address is misconfigured. Ask the developer to check the website setup."
-		}
+		d.message = "The online address is misconfigured. Ask the developer to check the website setup."
 	case gitx.CodeNoOrigin:
 		d.message = "The online address is missing. Ask the developer to check the website setup."
 	case gitx.CodeIdentityMissing:

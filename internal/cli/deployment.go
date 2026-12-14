@@ -65,6 +65,45 @@ func (r *deploymentReport) recordDeploy(result misex.DeployResult, err error) {
 	r.URL, r.Deploy = result.URL, "succeeded"
 }
 
+func deploymentMessage(command string, cause error, code string) string {
+	if command != "share" && command != "publish" {
+		return ""
+	}
+	switch code {
+	case "approval_unavailable":
+		return "Could not verify publication approval. Run pfly login to sign in again, then review the publication plan again. If the problem continues, ask the developer to check the sign-in tools."
+	case gitx.CodePushDestination:
+		var gitErr *gitx.Error
+		if command == "publish" && !errors.As(cause, &gitErr) {
+			return "This workspace's online address is not configured for publishing. Ask the developer to check the website setup."
+		}
+	case misex.CodeDeployFailed:
+		if command == "share" {
+			return "Could not update your Shared Preview."
+		}
+		return "Could not publish your Live Website."
+	case misex.CodeDeployUnverified:
+		// A reviewed-address mismatch has its own, more specific CLIError.
+		var taskErr *misex.Error
+		if !errors.As(cause, &taskErr) {
+			return ""
+		}
+		action, outcome := "Updating your Shared Preview", "your Shared Preview was updated."
+		if command == "publish" {
+			action, outcome = "Publishing your Live Website", "your Live Website was published."
+		}
+		switch {
+		case errors.Is(cause, context.DeadlineExceeded):
+			return action + " timed out."
+		case errors.Is(cause, context.Canceled):
+			return action + " was interrupted."
+		default:
+			return "Could not confirm whether " + outcome
+		}
+	}
+	return ""
+}
+
 func (r deploymentReport) render(p *output.Printer, command string, err error) error {
 	failure := translateError(err, "deployment_error", "Could not "+command+" your website.")
 	if failure != nil {
@@ -121,7 +160,11 @@ func (r deploymentReport) render(p *output.Printer, command string, err error) e
 		}
 	case "not_attempted":
 		if r.Push != gitx.PushNotAttempted {
-			p.Notice("Deployment did not start.")
+			if command == "share" {
+				p.Notice("Shared Preview update did not start.")
+			} else {
+				p.Notice("Live Website publication did not start.")
+			}
 		}
 	}
 	if failure == nil {

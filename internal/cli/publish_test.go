@@ -87,8 +87,10 @@ func TestPublishDeployRetry(t *testing.T) {
 			f.publish("authorization_required")
 		}
 		got := f.publish(tc.code, "--confirm")
+		if tc.code != "" {
+			checkDeployFailure(t, tc.mode, got)
+		}
 		if got.Push != tc.push || got.Deploy != tc.deploy || got.Revision != p.Revision || got.WorkspaceBranch != "draft" ||
-			tc.code != "" && (got.LiveWebsiteChanged != nil || got.URL != "" || !strings.Contains(got.Recovery, "pfly status")) ||
 			tc.code == "" && (got.LiveWebsiteChanged == nil || !*got.LiveWebsiteChanged || got.URL != p.TargetURL) ||
 			f.git("rev-parse", "HEAD") != p.Revision || f.git("status", "--porcelain") != "" {
 			t.Fatalf("unexpected result: %+v", got)
@@ -170,6 +172,36 @@ func TestPublishHuman(t *testing.T) {
 		t.Fatalf("unexpected output: %d %s %s", code, out, diag)
 	}
 	f.checkPublished(revision, revision, "draft", 1)
+}
+
+func TestPublishHumanFailure(t *testing.T) {
+	t.Parallel()
+	f := publishFixture(t)
+	revision := f.git("rev-parse", "HEAD")
+	for i, tc := range []struct{ mode, message, recovery string }{
+		{"failed", "Could not publish your Live Website.", statusRecovery},
+		{"invalid", "Could not confirm whether your Live Website was published.", statusRecovery},
+		{"wrong", "The published address did not match the reviewed Live Website.", statusRecovery},
+		{"dirty", "Your website was published, but the workspace could not be restored.", "Do not publish again. Your workspace is on main. Check for unfinished changes and return to draft when safe."},
+	} {
+		f.env = execx.MergeEnv(f.env, "SHARE_MODE="+tc.mode)
+		f.publish("authorization_required")
+		a, out, diag := newIsolatedApp(f.env, f.dir, &spyBrowser{}, &spyAuthService{})
+		code := ExecuteCommand(NewRootCommand(a), a, []string{"publish", "--confirm"})
+		progress, branch := "✓ Your changes are already online.\n", "draft"
+		if i == 0 {
+			progress = "✓ Saved your changes online.\n"
+		}
+		if tc.mode == "dirty" {
+			progress += "Your Live Website has been published.\nhttps://live.example.org\n"
+			branch = "main"
+		}
+		if code != 1 || out.String() != progress || !strings.HasSuffix(diag.String(), "Error: "+tc.message+"\n"+tc.recovery+"\n") ||
+			strings.Count(diag.String(), "Error: ") != 1 || strings.Contains(diag.String(), "secret-example") || strings.Contains(diag.String(), "https://") {
+			t.Fatalf("%s: unexpected human failure: %d %s %s", tc.mode, code, out, diag)
+		}
+		f.checkPublished(revision, revision, branch, i+1)
+	}
 }
 
 type interruptedPush struct {
@@ -334,4 +366,3 @@ func TestPublishPreReviewSaveGuardrails(t *testing.T) {
 		})
 	}
 }
-
