@@ -42,7 +42,7 @@ func TestPublishPlanReview(t *testing.T) {
 	f.git("commit", "--allow-empty", "-m", "New title password=never-show")
 	revision := f.git("rev-parse", "HEAD")
 	r := newDeploymentReport()
-	p, err := a.reviewPublish(t.Context(), w, &r, false)
+	p, err := a.reviewPublish(t.Context(), w, &r, false, defaultPublishMessage)
 	if p != nil || r.Plan == nil {
 		t.Fatalf("expected pending review, got %+v %v", p, err)
 	}
@@ -72,7 +72,7 @@ func TestPublishPlanReview(t *testing.T) {
 	}
 
 	r = newDeploymentReport()
-	p, err = a.reviewPublish(t.Context(), w, &r, true)
+	p, err = a.reviewPublish(t.Context(), w, &r, true, "")
 	if err != nil || p.Revision != revision || r.Plan != nil {
 		t.Fatalf("confirmation failed: %+v %v", p, err)
 	}

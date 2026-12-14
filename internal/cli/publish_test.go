@@ -226,3 +226,112 @@ func TestPublishLostPushResponse(t *testing.T) {
 		})
 	}
 }
+
+func (f *shareFixture) publishReport(wantError string, wantCommit bool, args ...string) deploymentReport {
+	f.t.Helper()
+	browser := &spyBrowser{}
+	a, out, diag := newIsolatedApp(f.env, filepath.Dir(f.dir), browser, &spyAuthService{})
+	code := ExecuteCommand(NewRootCommand(a), a, append([]string{"publish", "--dir", "site/nested", "--json", "--verbose"}, args...))
+	var got struct {
+		OK      bool
+		Command string
+		deploymentReport
+	}
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil || got.Command != "publish" || got.OK != (code == 0) ||
+		got.OK != (wantError == "") || got.OK != (got.Error == nil) || got.Error != nil && got.Error.Code != wantError ||
+		got.CommitCreated != wantCommit || got.Branch != "main" || !strings.Contains(out.String(), "\"live_website_changed\"") ||
+		len(browser.urls) > 0 || strings.Contains(out.String()+diag.String(), "secret-example") {
+		f.t.Fatalf("expected error=%q commit=%v, got %d %s %s", wantError, wantCommit, code, out, diag)
+	}
+	return got.deploymentReport
+}
+
+func TestPublishPreReviewSave(t *testing.T) {
+	t.Parallel()
+	f := publishFixture(t)
+	before := f.git("rev-parse", "HEAD")
+
+	// Dirty edit is saved locally before review, leaving main and origin untouched.
+	f.write("page.html", "<h1>Direct publish</h1>\n")
+	review := f.publishReport("authorization_required", true, "-m", "Update homepage headline")
+	after := f.git("rev-parse", "HEAD")
+	if after == before || review.Plan == nil || review.Plan.Revision != after ||
+		review.Plan.Subject != "Update homepage headline" || review.Plan.TargetURL != "https://live.example.org" ||
+		review.Revision != after || review.Push != gitx.PushNotAttempted || review.Deploy != "not_attempted" ||
+		f.git("status", "--porcelain") != "" {
+		t.Fatalf("unexpected dirty review result: %+v (before=%s after=%s)", review, before, after)
+	}
+	f.checkPublished(f.base, f.base, "draft", 0)
+
+	// Confirming with new unsaved edits must fail without committing, pushing, or deploying.
+	f.write("page.html", "<h1>Unreviewed edit</h1>\n")
+	dirtyConfirm := f.publishReport(gitx.CodeDirtyWorktree, false, "--confirm")
+	if dirtyConfirm.Push != gitx.PushNotAttempted || dirtyConfirm.Deploy != "not_attempted" ||
+		f.git("rev-parse", "HEAD") != after {
+		t.Fatalf("unexpected dirty confirm result: %+v", dirtyConfirm)
+	}
+	f.checkPublished(f.base, f.base, "draft", 0)
+
+	// Revert the unreviewed edit, re-review cleanly (no new commit), then confirm.
+	f.write("page.html", "<h1>Direct publish</h1>\n")
+	cleanReview := f.publishReport("authorization_required", false)
+	if cleanReview.Plan == nil || cleanReview.Plan.Revision != after || f.git("rev-parse", "HEAD") != after {
+		t.Fatalf("unexpected clean re-review: %+v", cleanReview)
+	}
+	published := f.publishReport("", false, "--confirm")
+	if published.Push != gitx.PushUpdated || published.Deploy != "succeeded" || published.Revision != after ||
+		published.URL != "https://live.example.org" || published.LiveWebsiteChanged == nil || !*published.LiveWebsiteChanged {
+		t.Fatalf("unexpected publish result: %+v", published)
+	}
+	f.checkPublished(after, after, "draft", 1)
+}
+
+func TestPublishPreReviewSaveSyncRequired(t *testing.T) {
+	t.Parallel()
+	f := publishFixture(t)
+	before := f.git("rev-parse", "HEAD")
+	other := f.git("commit-tree", "HEAD^{tree}", "-p", f.base, "-m", "online live change")
+	f.git("push", "origin", other+":refs/heads/main")
+	f.write("local.txt", "unsaved local work\n")
+
+	// Dirty work is safely committed locally before returning sync_required so pfly sync can run immediately.
+	got := f.publishReport(gitx.CodeSyncRequired, true, "-m", "Local update")
+	saved := f.git("rev-parse", "HEAD")
+	if saved == before || got.Revision != saved || f.git("status", "--porcelain") != "" || !strings.Contains(got.Recovery, "pfly sync") {
+		t.Fatalf("expected local commit before sync_required, got %+v", got)
+	}
+	f.checkPublished(f.base, other, "draft", 0)
+}
+
+func TestPublishPreReviewSaveGuardrails(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(*shareFixture)
+		args  []string
+		want  string
+	}{
+		{"empty message", func(f *shareFixture) { f.write("a.txt", "x") }, []string{"-m", "   "}, "invalid_message"},
+		{"message with confirm", nil, []string{"--confirm", "-m", "nope"}, "invalid_flags"},
+		{"on main", func(f *shareFixture) { f.git("switch", "main"); f.write("a.txt", "x") }, nil, gitx.CodeInvalidBranchName},
+		{"detached", func(f *shareFixture) { f.git("switch", "--detach"); f.write("a.txt", "x") }, nil, gitx.CodeDetachedHead},
+		{"missing mise", func(f *shareFixture) { _ = os.Remove(filepath.Join(f.dir, "mise.toml")) }, nil, misex.CodeMissingMiseTOML},
+		{"missing identity", func(f *shareFixture) {
+			f.env = execx.MergeEnv(f.env, "GIT_AUTHOR_NAME=")
+			f.write("a.txt", "x")
+		}, nil, gitx.CodeIdentityMissing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := publishFixture(t)
+			if tc.setup != nil {
+				tc.setup(f)
+			}
+			before := f.git("rev-parse", "HEAD")
+			got := f.publishReport(tc.want, false, tc.args...)
+			if f.git("rev-parse", "HEAD") != before || got.Push != gitx.PushNotAttempted || got.Deploy != "not_attempted" {
+				t.Fatalf("guardrail %s mutated history: %+v", tc.name, got)
+			}
+		})
+	}
+}
+

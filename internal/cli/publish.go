@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -10,8 +11,10 @@ import (
 	"github.com/reidransom/pfly-cli/internal/misex"
 )
 
+const defaultPublishMessage = "Update website"
+
 func newPublishCommand(app *App) *cobra.Command {
-	var dir string
+	var dir, message string
 	var confirm bool
 	var timeout time.Duration
 	cmd := &cobra.Command{
@@ -21,19 +24,26 @@ func newPublishCommand(app *App) *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			r := newDeploymentReport()
 			r.Branch = gitx.DefaultLiveBranch
-			err := app.publish(cmd.Context(), &r, dir, confirm, timeout)
+			err := app.publish(cmd.Context(), &r, dir, message, cmd.Flags().Changed("message"), confirm, timeout)
 			return r.render(app.Printer, "publish", err)
 		},
 	}
 	cmd.Flags().StringVar(&dir, "dir", "", "Path inside your website workspace")
+	cmd.Flags().StringVarP(&message, "message", "m", defaultPublishMessage, "Message for any saved revision")
 	cmd.Flags().BoolVar(&confirm, "confirm", false, "Publish the pending reviewed plan")
 	cmd.Flags().DurationVar(&timeout, "timeout", misex.DefaultDeployTimeout, "Maximum time to publish the Live Website")
 	return cmd
 }
 
-func (a *App) publish(ctx context.Context, r *deploymentReport, dir string, confirm bool, timeout time.Duration) error {
+func (a *App) publish(ctx context.Context, r *deploymentReport, dir, message string, messageChanged, confirm bool, timeout time.Duration) error {
 	if timeout <= 0 {
 		return NewError("invalid_timeout", "Timeout must be greater than zero.")
+	}
+	if confirm && messageChanged {
+		return NewError("invalid_flags", "Do not pass --message with --confirm.")
+	}
+	if !confirm && strings.TrimSpace(message) == "" {
+		return NewError("invalid_message", "Provide a nonempty revision message or omit --message.")
 	}
 	w, err := a.lockWorkspace(ctx, dir)
 	if err != nil {
@@ -41,7 +51,7 @@ func (a *App) publish(ctx context.Context, r *deploymentReport, dir string, conf
 	}
 	defer w.Close()
 
-	p, err := a.reviewPublish(ctx, w, r, confirm)
+	p, err := a.reviewPublish(ctx, w, r, confirm, message)
 	if err != nil {
 		return err
 	}

@@ -15,7 +15,7 @@ func TestPendingPublish(t *testing.T) {
 			t.Parallel()
 			f, a, w := reviewFixture(t)
 			report := newDeploymentReport()
-			if _, err := a.reviewPublish(t.Context(), w, &report, false); err == nil || report.Plan == nil {
+			if _, err := a.reviewPublish(t.Context(), w, &report, false, defaultPublishMessage); err == nil || report.Plan == nil {
 				t.Fatalf("expected a pending review, got %v", err)
 			}
 			path := filepath.Join(f.dir, ".git", "pfly", "pending-publish.json")
@@ -46,14 +46,14 @@ func TestPendingPublish(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			_, err = a.reviewPublish(t.Context(), w, &deploymentReport{}, true)
+			_, err = a.reviewPublish(t.Context(), w, &deploymentReport{}, true, "")
 			if change == "none" && err != nil || change != "none" && (err == nil || translateError(err, "", "").Code != "approval_stale") {
 				t.Fatalf("unexpected confirmation result: %v", err)
 			}
 			if _, err := os.Stat(path); !os.IsNotExist(err) {
 				t.Fatalf("pending review should have been consumed: %v", err)
 			}
-			if _, err := a.reviewPublish(t.Context(), w, &deploymentReport{}, true); err == nil || translateError(err, "", "").Code != "approval_stale" {
+			if _, err := a.reviewPublish(t.Context(), w, &deploymentReport{}, true, ""); err == nil || translateError(err, "", "").Code != "approval_stale" {
 				t.Fatalf("repeated confirmation should fail: %v", err)
 			}
 		})
@@ -64,7 +64,7 @@ func TestPendingPublishLinkedWorktree(t *testing.T) {
 	t.Parallel()
 	f, a, w := reviewFixture(t)
 	report := newDeploymentReport()
-	if _, err := a.reviewPublish(t.Context(), w, &report, false); err == nil || report.Plan == nil {
+	if _, err := a.reviewPublish(t.Context(), w, &report, false, defaultPublishMessage); err == nil || report.Plan == nil {
 		t.Fatalf("expected a pending review, got %v", err)
 	}
 	linked := filepath.Join(t.TempDir(), "linked")

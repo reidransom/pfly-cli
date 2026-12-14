@@ -68,19 +68,20 @@ pFly shows what it can verify and flags unavailable checks.
 
 ## Publish your website
 
-Run `pfly publish` from a clean working version (usually `preview`) to review
-and deploy to the public site. Save unsaved edits with `pfly share` or a local
-commit first (sharing is optional). For agents or scripts, see
+Run `pfly publish` from your working version (usually `preview`) to review and
+deploy to the public site. Sharing first is optional—if you have unsaved edits,
+`pfly publish` saves all unignored changes as a local revision before asking you
+to confirm. Pass `-m` to describe the update. For agents or scripts, see
 [Publish with JSON](#publish-with-json).
 
 ### Publish from a terminal
 
 ```
-pfly publish
+pfly publish -m "Update the homepage headline"
 ```
 
 1. Review the commit message, SHA, live base, and **Live Website** URL. If prompted, run `pfly sync`, check the merged result, and try again.
-2. At `Publish this revision to the Live Website? [y/N]`, enter **`y`** (pressing Enter cancels).
+2. At `Publish this revision to the Live Website? [y/N]`, enter **`y`** (pressing Enter cancels while keeping any saved local revision).
 3. On Dash with preview access, approve the update in your browser or via the printed link. With publish access, publishing continues immediately.
 4. **Keep the terminal open** while pFly updates `main`, runs `deploy`, and returns you to your working version.
 

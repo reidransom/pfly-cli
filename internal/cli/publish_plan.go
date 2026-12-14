@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"github.com/reidransom/pfly-cli/internal/bootstrap"
@@ -30,7 +31,7 @@ func approvalStale() error {
 
 // reviewPublish and revalidatePublish run under the same writer lock as application.
 // Confirmation identifies the desired action. Hosting permission is checked separately.
-func (a *App) reviewPublish(ctx context.Context, w *lockedWorkspace, r *deploymentReport, confirm bool) (*publishPlan, error) {
+func (a *App) reviewPublish(ctx context.Context, w *lockedWorkspace, r *deploymentReport, confirm bool, message string) (*publishPlan, error) {
 	var pending *pendingPublish
 	if confirm {
 		var err error
@@ -39,7 +40,15 @@ func (a *App) reviewPublish(ctx context.Context, w *lockedWorkspace, r *deployme
 			return nil, err
 		}
 	}
-	p, err := w.planPublish(ctx, r, nil)
+	prepared := false
+	if !confirm {
+		var err error
+		prepared, err = w.savePendingChanges(ctx, r, message)
+		if err != nil {
+			return nil, err
+		}
+	}
+	p, err := w.planPublishWithPrepared(ctx, r, nil, prepared)
 	if err != nil {
 		return nil, err
 	}
@@ -64,13 +73,62 @@ func (a *App) reviewPublish(ctx context.Context, w *lockedWorkspace, r *deployme
 	return p, nil
 }
 
+// savePendingChanges commits dirty edits on the working branch prior to review
+// so users can publish directly after Local Preview without running pfly share.
+// Never called during --confirm.
+func (w *lockedWorkspace) savePendingChanges(ctx context.Context, r *deploymentReport, message string) (bool, error) {
+	start, err := w.git.Snapshot(ctx, w.root)
+	r.Branch, r.WorkspaceBranch, r.Revision = gitx.DefaultLiveBranch, start.Branch, start.Revision
+	if err != nil {
+		return false, err
+	}
+	if !start.Dirty {
+		return false, nil
+	}
+	if strings.TrimSpace(message) == "" {
+		return false, NewError("invalid_message", "Provide a nonempty revision message or omit --message.")
+	}
+	if err := start.RequireWorkingBranch(false); err != nil {
+		return false, err
+	}
+	if err := w.git.CheckMainAvailable(ctx, w.root); err != nil {
+		return false, err
+	}
+	dest, err := w.git.PushDestination(ctx, w.root)
+	if err != nil {
+		return false, err
+	}
+	if _, err := dashPublishTarget(dest); err != nil {
+		return false, err
+	}
+	if err := w.prepareDeploy(ctx); err != nil {
+		return false, err
+	}
+	saved, created, err := w.git.SaveWorkingVersion(ctx, w.root, start, message)
+	r.WorkspaceBranch, r.CommitCreated = saved.Branch, created
+	if created {
+		r.Revision = saved.Revision
+	}
+	if err != nil {
+		if errors.Is(err, gitx.ErrGitCommand) {
+			r.Recovery = "Review the changes in your workspace and resolve the reported problem before publishing again."
+		}
+		return true, err
+	}
+	return true, nil
+}
+
 // Recompute the plan immediately before switching, including after any browser approval.
 func (w *lockedWorkspace) revalidatePublish(ctx context.Context, approved *publishPlan) error {
-	_, err := w.planPublish(ctx, &deploymentReport{}, approved)
+	_, err := w.planPublishWithPrepared(ctx, &deploymentReport{}, approved, true)
 	return err
 }
 
 func (w *lockedWorkspace) planPublish(ctx context.Context, r *deploymentReport, approved *publishPlan) (*publishPlan, error) {
+	return w.planPublishWithPrepared(ctx, r, approved, false)
+}
+
+func (w *lockedWorkspace) planPublishWithPrepared(ctx context.Context, r *deploymentReport, approved *publishPlan, prepared bool) (*publishPlan, error) {
 	s, err := w.git.Snapshot(ctx, w.root)
 	r.Branch, r.WorkspaceBranch, r.Revision = gitx.DefaultLiveBranch, s.Branch, s.Revision
 	if err != nil {
@@ -124,7 +182,7 @@ func (w *lockedWorkspace) planPublish(ctx context.Context, r *deploymentReport, 
 	if err != nil {
 		return nil, err
 	}
-	if approved == nil {
+	if approved == nil && !prepared {
 		if err := w.prepareDeploy(ctx); err != nil {
 			return nil, err
 		}

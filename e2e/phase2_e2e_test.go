@@ -377,3 +377,42 @@ if test "$(git branch --show-current)" = preview; then exit 1; fi
 	w.state(dir, rev, "")
 	w.log("releases", liveURL+" "+rev+"\n")
 }
+
+func TestPhase2DirectPublishWithoutShare(t *testing.T) {
+	w := newWebsite(t)
+	dir := w.open()
+	w.write(dir, "index.md", "# Skip Shared Preview\n")
+	w.run(dir, "", "preview").check(t, result{"branch": "preview", "local_preview_url": w.localURL})
+
+	// Publish saves unsaved local edits before preparing review, without creating origin/preview.
+	review := w.run(dir, "authorization_required", "publish", "-m", "Update homepage headline")
+	rev := w.git(dir, "rev-parse", "HEAD")
+	review.check(t, result{"commit_created": true, "revision": rev, "push": "not_attempted", "deploy": "not_attempted", "live_website_changed": false})
+	review.section(t, "plan").check(t, result{
+		"source_branch": "preview",
+		"target_branch": "main",
+		"target_url":    liveURL,
+		"revision":      rev,
+		"base_revision": w.base,
+		"subject":       "Update homepage headline",
+	})
+	w.state(dir, w.base, "")
+	w.log("attempts", "")
+
+	// Confirm publishes straight to Live Website; origin/preview remains absent.
+	published := w.run(dir, "", "publish", "--confirm")
+	published.check(t, result{
+		"url":                  liveURL,
+		"revision":             rev,
+		"commit_created":       false,
+		"push":                 "updated",
+		"deploy":               "succeeded",
+		"live_website_changed": true,
+		"workspace_branch":     "preview",
+	})
+	w.state(dir, rev, "")
+	w.log("directory/main/index.html", "<h1>Skip Shared Preview</h1>\n")
+	w.log("attempts", "main\n")
+	w.log("releases", liveURL+" "+rev+"\n")
+}
+
