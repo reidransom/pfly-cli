@@ -19,6 +19,34 @@ share. You can still approve individual live updates later.
 
 Switch into the website folder (`cd acme` above) for the rest of this guide.
 
+### Sign in to Dash on Linux
+
+On a desktop, run `pfly login` from your normal user session. Approve the
+sign-in in your browser. The Git credential helper saves the session in your
+unlocked default Secret Service keyring (for example, GNOME Keyring) over the
+user session D-Bus. Later pFly commands can reuse it from that session.
+
+On an SSH or headless machine, run `pfly login --headless`. Open the printed
+approval link in a browser on another device, enter the printed code if needed,
+and approve while the command is running. Headless mode skips opening a browser;
+it still needs a user session D-Bus and an unlocked default Secret Service
+keyring. Run later commands as the same user with access to that keyring. There
+is no credential-file fallback.
+
+If you see `OS keyring operation failed`, make sure the session can reach its
+Secret Service and unlock the default keyring, then retry `pfly login`. On a
+headless machine, arrange for the user session bus and keyring to be running
+and unlocked before starting pFly. If setup cannot download portable Git for
+your architecture, install Git from your distribution and retry.
+
+Run `pfly logout` from the session that can access your keyring to remove the
+local credential and account metadata. To connect again, run `pfly login`.
+Logout is local; ask your Dash administrator to revoke the server session if
+the credential or machine is lost. pFly keeps only account details such as
+name, email, and access scope in
+`${XDG_STATE_HOME:-$HOME/.local/state}/pfly/auth.json`. Keep sign-in links and
+codes private: they are printed on purpose so you can complete approval.
+
 ## Edit and preview
 
 Open the website folder in your editor, save your changes, and check them in
