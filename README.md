@@ -34,6 +34,8 @@ go install github.com/reidransom/pfly-cli/cmd/pfly@latest
 
 See [docs/usage.md](docs/usage.md) for the full guide (`open`, `preview`, `share`, `sync`, `status`, `publish`, `doctor`, and `--json` usage for AI agents).
 
+See [Install the pFly skill](docs/usage.md#install-the-pfly-skill) to use pFly with Claude Code or OpenCode.
+
 ## Development
 
 ```sh
