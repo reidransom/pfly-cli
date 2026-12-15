@@ -152,6 +152,8 @@ func isolatedEnv(t *testing.T, homeDir, pathEnv string, extra ...string) []strin
 		"MISE_CACHE_DIR=" + filepath.Join(homeDir, ".cache", "mise"),
 		"MISE_CONFIG_DIR=" + filepath.Join(homeDir, ".config", "mise"),
 		"MISE_GLOBAL_CONFIG_FILE=" + filepath.Join(homeDir, ".config", "mise", "config.toml"),
+		"MISE_SYSTEM_CONFIG_DIR=" + filepath.Join(homeDir, "system-mise"),
+		"MISE_SYSTEM_CONFIG_FILE=" + filepath.Join(homeDir, "system-mise", "config.toml"),
 		"MISE_TRUSTED_CONFIG_PATHS=",
 		"MISE_YES=1",
 		"MISE_OFFLINE=true",
@@ -741,36 +743,11 @@ printf '{"url":"https://example.com","branch":"preview","environment":"preview"}
 	if _, err := os.Stat(deployMarker); !os.IsNotExist(err) {
 		t.Fatalf("deploy task must never be invoked by open or preview")
 	}
-}
 
-func copyTreeReadOnly(t *testing.T, src, dst string) {
-	t.Helper()
-	info, err := os.Stat(src)
-	if err != nil {
-		t.Fatalf("stat %s: %v", src, err)
-	}
-	if !info.IsDir() {
-		data, err := os.ReadFile(src)
-		if err != nil {
-			t.Fatalf("read %s: %v", src, err)
-		}
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-			t.Fatalf("mkdir %s: %v", filepath.Dir(dst), err)
-		}
-		if err := os.WriteFile(dst, data, info.Mode().Perm()); err != nil {
-			t.Fatalf("write %s: %v", dst, err)
-		}
-		return
-	}
-	if err := os.MkdirAll(dst, 0o755); err != nil {
-		t.Fatalf("mkdir %s: %v", dst, err)
-	}
-	entries, err := os.ReadDir(src)
-	if err != nil {
-		t.Fatalf("readdir %s: %v", src, err)
-	}
-	for _, entry := range entries {
-		copyTreeReadOnly(t, filepath.Join(src, entry.Name()), filepath.Join(dst, entry.Name()))
+	out, diag, exit := runPfly(t, env, workParent, "open", bareRepo, "--no-browser", "--verbose")
+	if exit != 0 || !strings.Contains(out, "✓ Using your existing website workspace\n") ||
+		strings.Contains(out, "Downloading your website") || !strings.Contains(diag, "[verbose] reusing existing workspace") {
+		t.Fatalf("repeat open: exit %d stdout=%q stderr=%q", exit, out, diag)
 	}
 }
 
@@ -861,34 +838,9 @@ func TestE2E_DoctorContractValidation(t *testing.T) {
 	}
 	env := isolatedEnv(t, homeDir, strings.Join(pathDirs, string(os.PathListSeparator)))
 
-	// Create a temp copy of a Jigyll-style site modeled on /home/reid/sites/expfly (read-only copy).
-	siteDir := filepath.Join(t.TempDir(), "expfly-copy")
-	if err := os.MkdirAll(siteDir, 0o755); err != nil {
-		t.Fatalf("mkdir siteDir: %v", err)
-	}
-
-	expflyRef := "/home/reid/sites/expfly"
-	copiedFromExpfly := false
-	if _, err := os.Stat(filepath.Join(expflyRef, "_config.yml")); err == nil {
-		for _, item := range []string{"_config.yml", "_layouts", "assets", "index.md", "404.html"} {
-			if _, statErr := os.Stat(filepath.Join(expflyRef, item)); statErr == nil {
-				copyTreeReadOnly(t, filepath.Join(expflyRef, item), filepath.Join(siteDir, item))
-			}
-		}
-		copiedFromExpfly = true
-	} else {
-		if err := os.WriteFile(filepath.Join(siteDir, "_config.yml"), []byte("title: Fixture Site\n"), 0o644); err != nil {
-			t.Fatalf("write _config.yml: %v", err)
-		}
-		if err := os.MkdirAll(filepath.Join(siteDir, "_layouts"), 0o755); err != nil {
-			t.Fatalf("mkdir _layouts: %v", err)
-		}
-		if err := os.WriteFile(filepath.Join(siteDir, "_layouts", "default.html"), []byte("<!doctype html><html><body>{{ content }}</body></html>\n"), 0o644); err != nil {
-			t.Fatalf("write default.html: %v", err)
-		}
-		if err := os.WriteFile(filepath.Join(siteDir, "index.md"), []byte("---\nlayout: default\ntitle: Home\n---\n<h1>Hello Fixture</h1>\n"), 0o644); err != nil {
-			t.Fatalf("write index.md: %v", err)
-		}
+	siteDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(siteDir, "index.html"), []byte("<!doctype html><html><body><h1>Hello Fixture</h1></body></html>\n"), 0o644); err != nil {
+		t.Fatalf("write index.html: %v", err)
 	}
 
 	port := allocateFreeLoopbackPort(t)
@@ -902,16 +854,8 @@ func TestE2E_DoctorContractValidation(t *testing.T) {
 		stopPIDFileProcess(t, pidFile)
 	})
 
-	// Use real `jigyll serve` when available on host; fall back to tiny Go static HTTP server.
-	var startServerCmd string
-	if jigyllPath, err := exec.LookPath("jigyll"); err == nil {
-		t.Logf("using real jigyll binary at %s (expfly_ref_copied=%v)", jigyllPath, copiedFromExpfly)
-		startServerCmd = fmt.Sprintf(`%q serve --host 127.0.0.1 --port %d </dev/null >%q 2>&1 &`, jigyllPath, port, logFile)
-	} else {
-		fallbackBin := buildStaticPreviewServerBinary(t)
-		t.Logf("jigyll not on PATH; using compiled static preview server at %s", fallbackBin)
-		startServerCmd = fmt.Sprintf(`%q -addr 127.0.0.1:%d -dir . </dev/null >%q 2>&1 &`, fallbackBin, port, logFile)
-	}
+	serverBin := buildStaticPreviewServerBinary(t)
+	startServerCmd := fmt.Sprintf(`%q -addr 127.0.0.1:%d -dir . </dev/null >%q 2>&1 &`, serverBin, port, logFile)
 
 	miseTOML := fmt.Sprintf(`[tasks.preview]
 description = "Start Local Preview"
@@ -1250,6 +1194,13 @@ esac
 		}
 		assertNoSecrets(t, "login fail human stderr", errH, allSecrets...)
 
+		outV, errV, codeV := runPfly(t, failEnv, homeDir, "login", "--origin", "https://r2ware.dev", "--headless", "--verbose")
+		assertNoSecrets(t, "login fail verbose", outV+errV, allSecrets...)
+		if codeV != codeH || outV != "" || !strings.Contains(errV, errH) || !strings.Contains(errV, "[verbose]") ||
+			strings.Count(errV, "auth failed:") != 1 {
+			t.Errorf("unexpected verbose login failure: exit %d stdout=%q stderr=%q", codeV, outV, errV)
+		}
+
 		outJ, errJ, codeJ := runPfly(t, failEnv, homeDir, "login", "--origin", "https://r2ware.dev", "--headless", "--json", "--verbose")
 		if codeJ == 0 {
 			t.Fatalf("expected login --json failure exit code != 0")
@@ -1290,6 +1241,10 @@ if [ "${E2E_PREVIEW_FAIL:-0}" = "1" ]; then
   exit 1
 fi
 echo "debug: Authorization: Bearer %s password=%s token=%s env=%s" >&2
+if [ "${E2E_PREVIEW_FAIL:-0}" = "malformed" ]; then
+  echo "invalid result"
+  exit 0
+fi
 printf '{"url":%q}\n'
 '''
 
@@ -1359,6 +1314,8 @@ run = "exit 99"
 		}
 		checkFailure(append(slices.Clone(baseEnv), "E2E_PREVIEW_FAIL=1"), "preview_failed", "Could not start Local Preview.",
 			"Ask the developer to check the Local Preview setup.", "preview crash: Authorization: Bearer [REDACTED]")
+		checkFailure(append(slices.Clone(baseEnv), "E2E_PREVIEW_FAIL=malformed"), "preview_failed", "Could not start Local Preview.",
+			"Ask the developer to check the Local Preview setup.", "debug: Authorization: Bearer [REDACTED]")
 
 		// Failure: dirty worktree on main -> safe rejection with human message.
 		runGitOrFail(t, realGit, baseEnv, clonedDir, "checkout", "main")

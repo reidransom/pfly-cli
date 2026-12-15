@@ -129,7 +129,11 @@ func newOpenCommand(app *App) *cobra.Command {
 			if authenticated {
 				app.Printer.Step("Connecting to your account")
 			}
-			app.Printer.Step("Downloading your website")
+			if cloneRes.Cloned {
+				app.Printer.Step("Downloading your website")
+			} else {
+				app.Printer.Step("Using your existing website workspace")
+			}
 			app.Printer.Step("Starting Local Preview")
 			app.Printer.Line("")
 			app.Printer.Line("Your website is ready to edit.")

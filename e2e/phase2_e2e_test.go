@@ -232,6 +232,54 @@ func TestPhase2Lifecycle(t *testing.T) {
 	}
 }
 
+func TestWorkspaceTrustBoundary(t *testing.T) {
+	w := newWebsite(t)
+	_, mise := requireHostTools(t)
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "website")
+	w.git(parent, "clone", w.origin, dir)
+	w.git(dir, "switch", "-c", "preview")
+	root := w.git(dir, "rev-parse", "--show-toplevel")
+	nested := filepath.Join(dir, "nested")
+	if err := os.Mkdir(nested, 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, folder := range []string{parent, nested} {
+		w.write(folder, "mise.toml", "[tasks.preview]\nrun = 'exit 93'\n[tasks.local-status]\nrun = 'exit 94'\n")
+	}
+
+	checkTrust := func(want ...string) {
+		t.Helper()
+		cmd := exec.Command(mise, "trust", "--show")
+		cmd.Dir, cmd.Env = nested, w.env
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+		if len(lines) != len(want) {
+			t.Fatalf("unexpected trust report: %s", out)
+		}
+		for i, state := range want {
+			if !strings.HasSuffix(lines[i], ": "+state) {
+				t.Fatalf("expected trust states %v, got:\n%s", want, out)
+			}
+		}
+	}
+	checkTrust("untrusted", "untrusted", "untrusted")
+	before := w.run(nested, "", "status")
+	before.check(t, result{"partial": true, "local_preview": nil, "shared_preview": nil, "live_website": nil})
+	checkTrust("untrusted", "untrusted", "untrusted")
+	w.log("previews", "")
+
+	w.run(parent, "", "open", w.origin, "--dir", dir).check(t, result{"workspace": root, "local_preview_url": w.localURL})
+	checkTrust("untrusted", "trusted", "untrusted")
+	w.run(nested, "", "preview").check(t, result{"workspace": root, "local_preview_url": w.localURL})
+	w.run(nested, "", "status").check(t, result{"partial": false})
+	checkTrust("untrusted", "trusted", "untrusted")
+	w.log("previews", "preview\npreview\n")
+}
+
 func TestPhase2Conflict(t *testing.T) {
 	w := newWebsite(t)
 	a, b := w.open(), w.open()
@@ -251,7 +299,7 @@ func TestPhase2Conflict(t *testing.T) {
 
 func TestPhase2PartialSync(t *testing.T) {
 	w := newWebsite(t)
-	a, b := w.open(), w.open()
+	a, b, c := w.open(), w.open(), w.open()
 	w.write(a, "index.md", "# Shared\n")
 	rev := w.run(a, "", "share")["revision"].(string)
 	w.git(a, "switch", "main")
@@ -273,14 +321,21 @@ func TestPhase2PartialSync(t *testing.T) {
 		t.Fatalf("status: exit %d stdout=%q stderr=%q", exit, out, diag)
 	}
 	assertNoRoutineJargon(t, "status", out)
-	w.run(b, "", "status").section(t, "git").check(t, result{"dirty": false, "comparison_ref": "origin/preview", "revision": rev})
+	out, diag, exit = runPfly(t, w.env, b, "status", "--json", "--verbose")
+	w.parse(out, diag, exit, "status", "").section(t, "git").check(t, result{"dirty": false, "comparison_ref": "origin/preview", "revision": rev})
+	if strings.Count(diag, "[verbose] Saved revision: "+rev) != 1 {
+		t.Fatalf("missing full revision in verbose status: %q", diag)
+	}
 
-	// Replay from the same starting revision so JSON also reports the retained update.
-	w.git(b, "reset", "--hard", w.base)
-	w.run(b, "sync_conflict", "sync").check(t, result{
+	// Use the third checkout at the original revision to verify the JSON result.
+	out, diag, exit = runPfly(t, w.env, c, "sync", "--json", "--verbose")
+	w.parse(out, diag, exit, "sync", "sync_conflict").check(t, result{
 		"before": w.base, "after": rev, "changed": true, "integrated": []any{"origin/preview"},
 		"failed_source": "origin/main", "conflicting_files": []any{"index.md"}, "merge_aborted": true, "recovery": recovery,
 	})
+	if strings.Count(diag, "[verbose] Sync revision: "+w.base+" -> "+rev) != 1 {
+		t.Fatalf("missing retained revision in verbose sync: %q", diag)
+	}
 	w.log("releases", previewURL+" "+rev+"\n")
 }
 
@@ -354,18 +409,24 @@ func TestPhase2Retry(t *testing.T) {
 	w.run(dir, "access_denied", "publish", "--confirm").check(t, result{"push": "rejected", "deploy": "not_attempted"})
 	w.state(dir, w.base, rev)
 	w.log("attempts", "preview\npreview\n")
+	w.log("directory/main/index.html", "")
 	w.remove(w.origin, "hooks/pre-receive")
 	w.write(w.hosting, "deny", "")
 	w.reviewPublish(dir)
 	w.run(dir, "deploy_failed", "publish", "--confirm").check(t, result{"push": "updated", "deploy": "failed", "live_website_changed": nil})
 	w.state(dir, rev, rev)
 	w.run(dir, "", "status").section(t, "live_website").check(t, result{"deployed": false})
+	w.run(dir, "approval_stale", "publish", "--confirm").check(t, result{"push": "not_attempted", "deploy": "not_attempted"})
+	w.log("attempts", "preview\npreview\nmain\n")
+	w.log("releases", previewURL+" "+rev+"\n")
+	w.log("directory/main/index.html", "")
 	w.remove(w.hosting, "deny")
 	w.write(dir, ".git/hooks/pre-push", "#!/bin/sh\nexit 1\n")
 	w.reviewPublish(dir)
 	w.run(dir, "", "publish", "--confirm").check(t, result{"revision": rev, "push": "up_to_date", "url": liveURL})
 	w.state(dir, rev, rev)
 	w.log("releases", previewURL+" "+rev+"\n"+liveURL+" "+rev+"\n")
+	w.log("directory/main/index.html", "<h1>Saved</h1>\n")
 }
 
 // A real Git hook or deployment task interrupts the CLI after recording the
@@ -430,6 +491,7 @@ exec sleep 20
 	w.interrupt(dir, "push_interrupted", "publish", "--confirm").check(t, result{"push": "updated", "deploy": "not_attempted"})
 	w.state(dir, rev, rev)
 	w.log("attempts", "preview\n")
+	w.log("directory/main/index.html", "")
 	w.remove(w.origin, "hooks/post-receive")
 
 	w.write(w.hosting, "interrupt", "")
@@ -437,7 +499,10 @@ exec sleep 20
 	w.interrupt(dir, "deploy_unverified", "publish", "--confirm").check(t, result{"push": "up_to_date", "deploy": "unverified", "live_website_changed": nil})
 	w.state(dir, rev, rev)
 	w.run(dir, "", "status").section(t, "live_website").check(t, result{"deployed": true, "url": liveURL})
+	w.run(dir, "approval_stale", "publish", "--confirm").check(t, result{"push": "not_attempted", "deploy": "not_attempted"})
+	w.log("attempts", "preview\nmain\n")
 	w.log("releases", previewURL+" "+rev+"\n"+liveURL+" "+rev+"\n")
+	w.log("directory/main/index.html", "<h1>Keep this revision</h1>\n")
 }
 
 func TestPhase2CleanupFailure(t *testing.T) {

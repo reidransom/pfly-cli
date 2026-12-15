@@ -71,6 +71,9 @@ func newStatusCommand(app *App) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if report.Git.Revision != "" {
+				app.Printer.Verbosef("Saved revision: %s", report.Git.Revision)
+			}
 			if app.Printer.IsJSON() {
 				return app.Printer.SuccessJSON("status", report)
 			}
@@ -216,9 +219,6 @@ func (r *statusReport) print(p *output.Printer) {
 		p.Linef("Working version: %s", *r.Git.Branch)
 	}
 	p.Linef("Saved revision: %s", shortRevision(r.Git.Revision))
-	if r.Git.Revision != "" {
-		p.Verbosef("Saved revision: %s", r.Git.Revision)
-	}
 	if r.Git.Dirty {
 		p.Line("You have unsaved local changes.")
 	} else {

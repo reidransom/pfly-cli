@@ -379,9 +379,12 @@ func (m *Manager) runCredentialGet(ctx context.Context, helperPath, scheme, host
 	}
 
 	if err != nil {
-		detail := output.Redact(strings.TrimSpace(res.Stderr))
-		if detail != "" {
-			return fmt.Errorf("authenticate with %s://%s: %s: %w", scheme, host, detail, err)
+		// Preserve the structured error detail for agents without replaying
+		// stderr that a human has already seen while waiting for sign-in.
+		if noticeWriter == nil || !noticeWriter.WroteAny() || m.printer.IsJSON() {
+			if detail := output.Redact(strings.TrimSpace(res.Stderr)); detail != "" {
+				return fmt.Errorf("authenticate with %s://%s: %s: %w", scheme, host, detail, err)
+			}
 		}
 		return fmt.Errorf("authenticate with %s://%s: %w", scheme, host, err)
 	}
