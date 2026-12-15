@@ -132,6 +132,7 @@ func TestEnsureBaseTools(t *testing.T) {
 	tests := []struct {
 		name              string
 		goos              string
+		goarch            string
 		home              string
 		initialPaths      map[string]string
 		fsFiles           map[string]fakeFileInfo
@@ -177,9 +178,10 @@ func TestEnsureBaseTools(t *testing.T) {
 			wantNoXcodeSelect: true,
 		},
 		{
-			name: "darwin with /usr/bin/git stub and failing xcode-select never invokes /usr/bin/git and installs git-dist",
-			goos: "darwin",
-			home: "/Users/alice",
+			name:   "darwin with /usr/bin/git stub and failing xcode-select never invokes /usr/bin/git and installs git-dist",
+			goos:   "darwin",
+			goarch: "arm64",
+			home:   "/Users/alice",
 			initialPaths: map[string]string{
 				"mise": "/Users/alice/.local/bin/mise",
 				"git":  "/usr/bin/git",
@@ -259,6 +261,10 @@ func TestEnsureBaseTools(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			arch := tc.goarch
+			if arch == "" {
+				arch = "amd64"
+			}
 			installedMisePath := filepath.Join(tc.home, ".local", "bin", "mise")
 			installedGitShim := filepath.Join(tc.home, ".local", "share", "mise", "shims", "git")
 			installedGitDirect := filepath.Join(tc.home, ".local", "share", "mise", "installs", "git-dist", "bin", "git")
@@ -318,6 +324,7 @@ func TestEnsureBaseTools(t *testing.T) {
 				Runner:  runner,
 				Printer: printer,
 				GOOS:    tc.goos,
+				GOARCH:  arch,
 				HomeDir: tc.home,
 				Env: []string{
 					"HOME=" + tc.home,
@@ -371,6 +378,90 @@ func TestEnsureBaseTools(t *testing.T) {
 				if p, ok := execx.EnvValue(call.Env, "PATH"); !ok || p != b.EffectivePath() {
 					t.Errorf("call %s %v missing effective PATH: got %q, want %q", call.Name, call.Args, p, b.EffectivePath())
 				}
+			}
+		})
+	}
+}
+
+func TestEnsureBaseToolsLinuxARM64(t *testing.T) {
+	home := "/home/fixture"
+	shims := filepath.Join(home, ".local", "share", "mise", "shims")
+	gitShim := filepath.Join(shims, "git")
+	const (
+		misePath  = "/usr/local/bin/mise"
+		distroGit = "/usr/bin/git"
+		miseGit   = "/home/fixture/.local/share/mise/installs/git/bin/git"
+	)
+	for _, tc := range []struct {
+		name          string
+		firstGit      string
+		resolvedGit   string
+		distroPresent bool
+		broken        bool
+		wantGit       string
+	}{
+		{name: "missing"},
+		{name: "broken", firstGit: distroGit, distroPresent: true, broken: true},
+		{name: "distro Git", firstGit: distroGit, distroPresent: true, wantGit: distroGit},
+		{name: "working mise Git", firstGit: gitShim, resolvedGit: miseGit, distroPresent: true, wantGit: miseGit},
+		{name: "unresolved shim only", firstGit: gitShim},
+		{name: "distro Git behind unresolved shim", firstGit: gitShim, distroPresent: true, wantGit: distroGit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := newFakeRunner(nil, func(call recordedCall) (execx.Result, error) {
+				switch {
+				case call.Name == misePath && slices.Equal(call.Args, []string{"--version"}):
+					return execx.Result{}, nil
+				case call.Name == misePath && slices.Equal(call.Args, []string{"which", "git"}):
+					if call.Dir != home {
+						t.Errorf("mise which git directory = %q, want %q", call.Dir, home)
+					}
+					if tc.resolvedGit != "" {
+						return execx.Result{Stdout: tc.resolvedGit + "\n"}, nil
+					}
+					return execx.Result{ExitCode: 1}, errors.New("git is not configured")
+				case (call.Name == distroGit || call.Name == miseGit) && slices.Equal(call.Args, []string{"--version"}):
+					if tc.broken {
+						return execx.Result{ExitCode: 1}, errors.New("git failed")
+					}
+					return execx.Result{}, nil
+				default:
+					t.Fatalf("unexpected command: %s %v", call.Name, call.Args)
+					return execx.Result{}, nil
+				}
+			})
+			b := New(Options{
+				Runner: runner,
+				GOOS:   "linux",
+				GOARCH: "arm64",
+				Env:    []string{"HOME=" + home, "PATH=/usr/bin"},
+				LookPath: func(file, path string) (string, error) {
+					switch file {
+					case "mise":
+						return misePath, nil
+					case "git":
+						if slices.Contains(filepath.SplitList(path), shims) && tc.firstGit != "" {
+							return tc.firstGit, nil
+						}
+						if tc.distroPresent {
+							return distroGit, nil
+						}
+					}
+					return "", exec.ErrNotFound
+				},
+			})
+			tools, err := b.EnsureBaseTools(t.Context())
+			if tc.wantGit == "" {
+				if !errors.Is(err, ErrDistroGitRequired) {
+					t.Fatalf("EnsureBaseTools() = %+v, %v; want distro Git error", tools, err)
+				}
+				return
+			}
+			if err != nil || tools.GitPath != tc.wantGit || tools.GitInstalled {
+				t.Fatalf("EnsureBaseTools() = %+v, %v; want to reuse %q", tools, err, tc.wantGit)
+			}
+			if got := b.ExistingTools(t.Context()).GitPath; got != tc.wantGit {
+				t.Fatalf("ExistingTools().GitPath = %q, want %q", got, tc.wantGit)
 			}
 		})
 	}
@@ -447,6 +538,7 @@ chmod +x "$MISE_INSTALL_PATH"
 	b := New(Options{
 		Runner:     execx.NewOSRunner(env),
 		GOOS:       "linux",
+		GOARCH:     "amd64",
 		Env:        env,
 		HTTPClient: srv.Client(),
 	})
@@ -940,6 +1032,7 @@ func TestGlobalMiseInstallsUseHomeDirAndDisableMinReleaseAgeForHelper(t *testing
 	b := New(Options{
 		Runner:  runner,
 		GOOS:    "linux",
+		GOARCH:  "amd64",
 		HomeDir: home,
 		Env:     []string{"HOME=" + home, "PATH=/usr/bin"},
 	})

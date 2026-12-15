@@ -19,6 +19,15 @@ share. You can still approve individual live updates later.
 
 Switch into the website folder (`cd acme` above) for the rest of this guide.
 
+### Git on Linux arm64
+
+pFly reuses working Git on Linux arm64. If setup reports `git_missing` and
+asks you to install Git, use your distribution's package manager to install
+the `git` package (for example, `sudo apt install git` on Debian or Ubuntu).
+pFly does not run the package manager. Verify Git with `git --version`, then
+retry the same pFly command. If an old mise shim hides the package's Git,
+check the installed executable directly (for example, `/usr/bin/git --version`).
+
 ### Sign in to Dash on Linux
 
 On a desktop, run `pfly login` from your normal user session. Approve the
@@ -36,8 +45,8 @@ is no credential-file fallback.
 If you see `OS keyring operation failed`, make sure the session can reach its
 Secret Service and unlock the default keyring, then retry `pfly login`. On a
 headless machine, arrange for the user session bus and keyring to be running
-and unlocked before starting pFly. If setup cannot download portable Git for
-your architecture, install Git from your distribution and retry.
+and unlocked before starting pFly. On other Linux architectures, if setup
+cannot download portable Git, install Git from your distribution and retry.
 
 Run `pfly logout` from the session that can access your keyring to remove the
 local credential and account metadata. To connect again, run `pfly login`.

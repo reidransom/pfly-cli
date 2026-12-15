@@ -91,6 +91,61 @@ func requireRealGitAndMise(t *testing.T) {
 	}
 }
 
+func TestLinuxARM64GitMissingGuidance(t *testing.T) {
+	const distroHint = "Git is missing or unusable on Linux arm64. Install the git package with your distribution's package manager, then retry the same pFly command."
+	for _, tc := range []struct {
+		args       []string
+		want       string
+		bootstraps bool
+	}{
+		{[]string{"open", "https://example.invalid/fixture.git"}, distroHint, true},
+		{[]string{"preview"}, distroHint, true},
+		{[]string{"doctor"}, distroHint, true},
+		{[]string{"login", "--headless", "--origin", "https://example.invalid"}, distroHint, true},
+		{[]string{"status"}, "The tool needed to inspect saved revisions is missing. Run pfly open to prepare the workspace.", false},
+		{[]string{"sync"}, "Run pfly open to prepare the workspace before continuing.", false},
+	} {
+		t.Run(tc.args[0], func(t *testing.T) {
+			for _, jsonMode := range []bool{false, true} {
+				var stdout, stderr bytes.Buffer
+				var checkedMise bool
+				app := &App{
+					GOOS:   "linux",
+					GOARCH: "arm64",
+					Stdout: &stdout,
+					Stderr: &stderr,
+					Runner: &cliFakeRunner{
+						paths: map[string]string{"mise": "/tool/bin/mise"},
+						handler: func(spec execx.Spec) (execx.Result, error) {
+							if spec.Name != "/tool/bin/mise" || strings.Join(spec.Args, " ") != "--version" {
+								t.Fatalf("unexpected subprocess: %s %v", spec.Name, spec.Args)
+							}
+							checkedMise = true
+							return execx.Result{}, nil
+						},
+					},
+					Environ: func() []string { return []string{"HOME=" + t.TempDir()} },
+				}
+				args := tc.args
+				if jsonMode {
+					args = append(append([]string{}, args...), "--json")
+				}
+				if exit := ExecuteCommand(NewRootCommand(app), app, args); exit != 1 || checkedMise != tc.bootstraps {
+					t.Fatalf("exit = %d, checked mise = %t; stdout = %q, stderr = %q", exit, checkedMise, &stdout, &stderr)
+				}
+				if jsonMode {
+					if stderr.Len() != 0 {
+						t.Fatalf("unexpected stderr: %q", &stderr)
+					}
+					assertJSONError(t, stdout.String(), tc.args[0], "git_missing", tc.want, "")
+				} else if stdout.Len() != 0 || stderr.String() != "Error: "+tc.want+"\n" {
+					t.Fatalf("unexpected output: stdout = %q, stderr = %q", &stdout, &stderr)
+				}
+			}
+		})
+	}
+}
+
 func runGitOrFail(t *testing.T, env []string, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", args...)

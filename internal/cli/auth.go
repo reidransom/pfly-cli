@@ -53,7 +53,7 @@ func newLoginCommand(app *App) *cobra.Command {
 		Short: "Connect to your account",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			svc := app.authService()
+			svc := app.authServiceWithBootstrapper(app.newBootstrapper())
 			res, err := svc.Login(cmd.Context(), auth.LoginOptions{
 				Origin:    origin,
 				Headless:  headless,

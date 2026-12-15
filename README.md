@@ -10,7 +10,7 @@ Edit your website on your computer, share a preview for feedback, and publish wh
 curl -fsSL https://raw.githubusercontent.com/reidransom/pfly-cli/main/install.sh | sh
 ```
 
-Installs `pfly` into `~/.local/bin` (set `INSTALL_DIR=/path` or `VERSION=vX.Y.Z` to override). Running `pfly open` bootstraps `mise`, portable `git`, and `git-credential-r2ware` automatically.
+Installs `pfly` into `~/.local/bin` (set `INSTALL_DIR=/path` or `VERSION=vX.Y.Z` to override). Running `pfly open` prepares `mise`, Git, and `git-credential-r2ware`. On [Linux arm64](docs/usage.md#git-on-linux-arm64), install Git from your distribution if it is missing. On other platforms pFly installs portable Git automatically when needed.
 
 ### Homebrew
 

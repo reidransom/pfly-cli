@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -401,7 +402,23 @@ func TestE2E_CleanEnvironmentBootstrap(t *testing.T) {
 		"PFLY_MISE_INSTALL_URL="+installerSrv.URL+"/install.sh",
 	)
 
-	// 1. First run on a completely clean HOME + minimal PATH (no mise, no git, no helper, no node/python).
+	wantPortableInstalls := 1
+	if runtime.GOOS == "linux" && runtime.GOARCH == "arm64" {
+		wantPortableInstalls = 0
+		stdout, stderr, code := runPfly(t, env, homeDir, "login", "--headless", "--json")
+		var failure struct {
+			OK    bool
+			Error struct{ Code string }
+		}
+		if code != 1 || stderr != "" || json.Unmarshal([]byte(stdout), &failure) != nil || failure.OK || failure.Error.Code != "git_missing" {
+			t.Fatalf("expected git_missing before installing distro Git; exit=%d stdout=%q stderr=%q", code, stdout, stderr)
+		}
+		if err := os.Symlink(realGit, filepath.Join(minimalBin, "git")); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Finish setup on a minimal PATH without a preinstalled credential helper.
 	stdout, stderr, code := runPfly(t, env, homeDir, "login", "--origin", "https://r2ware.dev", "--headless")
 	if code != 0 {
 		t.Fatalf("pfly login (clean bootstrap) failed with exit %d:\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
@@ -410,7 +427,7 @@ func TestE2E_CleanEnvironmentBootstrap(t *testing.T) {
 		t.Errorf("expected empty stderr on default login success, got:\n%s", stderr)
 	}
 
-	// Verify automatic tool installation happened via mise + git-dist + git-credential-r2ware.
+	// Verify automatic mise and credential-helper installation, plus portable Git where supported.
 	if got := installerHits.Load(); got != 1 {
 		t.Fatalf("expected mise installer HTTP endpoint called once, got %d", got)
 	}
@@ -419,7 +436,11 @@ func TestE2E_CleanEnvironmentBootstrap(t *testing.T) {
 		t.Fatalf("expected executable mise at %s, err=%v", miseBinPath, err)
 	}
 	shimsDir := filepath.Join(homeDir, ".local", "share", "mise", "shims")
-	for _, shim := range []string{"git", "git-credential-r2ware"} {
+	shims := []string{"git-credential-r2ware"}
+	if wantPortableInstalls > 0 {
+		shims = append(shims, "git")
+	}
+	for _, shim := range shims {
 		shimPath := filepath.Join(shimsDir, shim)
 		if info, err := os.Stat(shimPath); err != nil || info.Mode()&0o111 == 0 {
 			t.Fatalf("expected executable shim at %s, err=%v", shimPath, err)
@@ -432,7 +453,6 @@ func TestE2E_CleanEnvironmentBootstrap(t *testing.T) {
 	}
 	trace := string(traceBytes)
 	for _, wantCall := range []string{
-		"mise use -g github:Anchorpoint-Software/git-dist",
 		"mise use -g github:reidransom/git-credential-r2ware",
 		"helper get",
 		"helper whoami --json https://r2ware.dev",
@@ -510,8 +530,7 @@ func TestE2E_CleanEnvironmentBootstrap(t *testing.T) {
 	// Confirm ZERO shell RC files were created or modified.
 	assertNoShellRCFiles(t, homeDir)
 
-	// 2. Second run on the SAME minimal PATH (still without mise/git in caller PATH):
-	// pfly must resolve ~/.local/bin/mise and shims automatically and reuse them (AC #3).
+	// 2. Second run on the same minimal PATH must reuse the tools (AC #3).
 	stdout2, stderr2, code2 := runPfly(t, env, homeDir, "login", "--origin", "https://r2ware.dev", "--headless")
 	if code2 != 0 {
 		t.Fatalf("second pfly login failed (exit %d):\nstdout:\n%s\nstderr:\n%s", code2, stdout2, stderr2)
@@ -524,8 +543,8 @@ func TestE2E_CleanEnvironmentBootstrap(t *testing.T) {
 		t.Fatalf("read traceFile after second login: %v", err)
 	}
 	traceAfter := string(traceAfterBytes)
-	if count := strings.Count(traceAfter, "mise use -g github:Anchorpoint-Software/git-dist"); count != 1 {
-		t.Errorf("git-dist should only be installed once; count = %d", count)
+	if count := strings.Count(traceAfter, "mise use -g github:Anchorpoint-Software/git-dist"); count != wantPortableInstalls {
+		t.Errorf("git-dist installs = %d, want %d", count, wantPortableInstalls)
 	}
 	if count := strings.Count(traceAfter, "mise use -g github:reidransom/git-credential-r2ware"); count != 1 {
 		t.Errorf("git-credential-r2ware should only be installed once; count = %d", count)

@@ -17,6 +17,14 @@ Use `pfly` for all website lifecycle operations instead of running raw `git` or 
 - **Workspace & prompts:** Pass `--dir <workspace>` when running outside the website folder and `--no-browser` in headless environments. Relay any sign-in or browser approval link printed by `pfly` immediately.
 - **Failures & conflicts:** Never stash or discard unsaved local edits; follow `pfly`'s printed recovery guidance and distinguish unavailable status from not deployed.
 
+## Linux arm64 setup
+
+When `pfly open`, `preview`, `doctor`, or `login` returns `git_missing` with the Linux arm64 package-manager message, handle the setup before continuing. A status or workspace error that tells you to run `pfly open` is a different case: follow its guidance.
+
+1. Read `/etc/os-release` to identify the distribution. Use its system package manager to install the released `git` package from the distro repositories if permitted.
+2. Respect the agent's approval and permission controls. Ask the user only for an approval or interactive step you cannot perform. Never bypass approval or ask for passwords or other credentials in chat.
+3. Verify Git with `git --version`. If an unresolved mise shim hides the distro executable, verify the installed binary directly (for example, `/usr/bin/git --version`). Then rerun the original pFly command with the same arguments and continue the requested workflow.
+
 ## CLI Reference
 
 | Command | What it does |
