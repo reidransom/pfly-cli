@@ -304,7 +304,8 @@ if [ "${1:-}" = "use" ] && [ "${2:-}" = "-g" ]; then
     github:Anchorpoint-Software/git-dist)
       cat > "$SHIMS_DIR/git" <<'GITEOF'
 #!/bin/sh
-exec %s "$@"
+echo 'Git shim must not run before workspace trust' >&2
+exit 1
 GITEOF
       chmod 755 "$SHIMS_DIR/git"
       exit 0
@@ -317,6 +318,10 @@ GITEOF
   esac
 fi
 if [ "${1:-}" = "which" ]; then
+  if [ "${2:-}" = "git" ] && [ -x "$SHIMS_DIR/git" ]; then
+    echo %q
+    exit 0
+  fi
   if [ -x "$SHIMS_DIR/${2:-}" ]; then
     echo "$SHIMS_DIR/${2:-}"
     exit 0
@@ -324,7 +329,7 @@ if [ "${1:-}" = "which" ]; then
   exit 1
 fi
 exec %s "$@"
-`, traceFile, realGit, helperSrc, realMise)
+`, traceFile, helperSrc, realGit, realMise)
 
 	mockMiseSrc := filepath.Join(t.TempDir(), "mock-mise.sh")
 	if err := os.WriteFile(mockMiseSrc, []byte(mockMiseBody), 0o755); err != nil {

@@ -76,7 +76,7 @@ func (b *Bootstrapper) EnsureR2wareAuthHelper(ctx context.Context, origin string
 	gitPath, ok := b.findExistingGit(ctx, false)
 	if !ok {
 		if misePath, err := b.lookPath("mise"); err == nil && misePath != "" {
-			if resolved, err := b.miseWhich(ctx, misePath, "git"); err == nil && resolved != "" && !b.isDarwinGitStub(ctx, resolved) {
+			if resolved, err := b.resolveMiseGit(ctx, misePath); err == nil {
 				gitPath = resolved
 				ok = true
 			}
