@@ -185,6 +185,13 @@ All commands support `--json`. Before running the
 [confirmation command](#publish-with-json), the agent must show the proposed
 update and destination and get your explicit approval.
 
+If Dash needs browser approval, pFly opens the review in your local browser when
+available. In a headless chat, use a session that stays running and supports
+reading background command output (such as Claude Code with background Bash
+enabled or OpenCode with a running server). The agent should send the Dash
+review link while the confirmation is waiting. Open it and approve the reviewed
+update yourself, then keep the session open until the agent reports the result.
+
 ## Developer setup
 
 Commit the website with a root `mise.toml` defining four tasks:
