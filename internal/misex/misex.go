@@ -127,6 +127,13 @@ func (c *Client) CheckRootMiseTOML(repoRoot string) (string, error) {
 	}
 
 	cleanRoot := filepath.Clean(trimmed)
+	// A path-list separator would silently turn the ceiling into two paths,
+	// allowing mise to discover and trust unrelated parent configurations.
+	if strings.ContainsRune(filepath.Dir(cleanRoot), os.PathListSeparator) {
+		return "", newError(CodeMiseTrustFailed, ErrMiseTrustFailed,
+			"Could not isolate the website configuration.",
+			"Choose a parent folder whose path does not contain a colon.")
+	}
 	miseTOML := filepath.Join(cleanRoot, "mise.toml")
 
 	info, err := os.Lstat(miseTOML)
@@ -426,6 +433,16 @@ func (c *Client) RunRemoteStatus(ctx context.Context, repoRoot string, timeout t
 	return result, nil
 }
 
+// mise install and run can implicitly trust parent configs and pick up local
+// task overrides. The ceiling excludes the parent itself from discovery.
+func (c *Client) workspaceEnv(root string) []string {
+	return execx.MergeEnv(c.env,
+		"MISE_CEILING_PATHS="+filepath.Dir(filepath.Clean(root)),
+		"MISE_OVERRIDE_CONFIG_FILENAMES=mise.toml",
+		"MISE_OVERRIDE_TOOL_VERSIONS_FILENAMES=none",
+	)
+}
+
 func (c *Client) execMise(ctx context.Context, dir string, args ...string) (execx.Result, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -434,7 +451,7 @@ func (c *Client) execMise(ctx context.Context, dir string, args ...string) (exec
 		Name:        c.misePath,
 		Args:        args,
 		Dir:         dir,
-		Env:         c.env,
+		Env:         c.workspaceEnv(dir),
 		CancelGrace: miseCancelGrace,
 	})
 }

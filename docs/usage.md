@@ -37,10 +37,10 @@ unignored changes** in the folder, including new and deleted files.
 pfly share -m "Update the homepage headline"
 ```
 
-Send the **Shared Preview** URL to reviewers. On Dash, the first share from the
-default working version creates the preview automatically. Run `pfly share`
-again to update the same link. Visitors to the Live Website still see the
-previous release.
+Anyone with the **Shared Preview** link can view it without signing in. On Dash,
+the first share from the default working version creates the preview automatically.
+Run `pfly share` again to update the same link. Visitors to the Live Website
+still see the previous release.
 
 ## Sync with another editor
 
@@ -80,7 +80,7 @@ to confirm. Pass `-m` to describe the update. For agents or scripts, see
 pfly publish -m "Update the homepage headline"
 ```
 
-1. Review the commit message, SHA, live base, and **Live Website** URL. If prompted, run `pfly sync`, check the merged result, and try again.
+1. Check the working version, short revision ID, summary, and **Live Website** address. If prompted, run `pfly sync`, review the result, and try again.
 2. At `Publish this revision to the Live Website? [y/N]`, enter **`y`** (pressing Enter cancels while keeping any saved local revision).
 3. On Dash with preview access, approve the update in your browser or via the printed link. With publish access, publishing continues immediately.
 4. **Keep the terminal open** while pFly updates `main`, runs `deploy`, and returns you to your working version.
@@ -127,10 +127,39 @@ again.
 | Website | Who sees it | How it updates |
 | --- | --- | --- |
 | Local Preview | You, on your computer | Save edits (`pfly preview` to reopen) |
-| Shared Preview | Reviewers with the link | `pfly share` |
+| Shared Preview | Anyone with the link | `pfly share` |
 | Live Website | Your visitors | `pfly publish` and confirm |
 
 ## AI agents
+
+### Install the pFly skill
+
+Install the CLI first. The release archives contain the binary. Get
+`skills/pfly/SKILL.md` separately from the matching version of the
+[pFly source](https://github.com/reidransom/pfly-cli/releases) using the
+**Source code** download or a checkout. From the source folder, run the
+commands for your agent.
+
+**Claude Code**
+
+```sh
+mkdir -p ~/.claude/skills/pfly
+cp skills/pfly/SKILL.md ~/.claude/skills/pfly/
+```
+
+**OpenCode**
+
+```sh
+mkdir -p ~/.config/opencode/skills/pfly
+cp skills/pfly/SKILL.md ~/.config/opencode/skills/pfly/
+```
+
+Start a fresh session. In Claude Code, type `/pfly` to find the skill.
+In OpenCode, ask “Which skill can you use to manage my pFly website?”
+Look for `pfly`. If you use both agents, OpenCode also reads the Claude Code
+location by default, so one copy there is enough.
+
+### Work with your agent
 
 Open the website folder in your coding agent and tell it where to show changes
 and when to pause for review:
@@ -160,7 +189,12 @@ Commit the website with a root `mise.toml` defining four tasks:
 | `preview` | Start Local Preview |
 | `local-status` | Report what’s running locally |
 | `remote-status` | Report remote status, including `main`’s public URL even before the first release |
-| `deploy` | Publish the current branch; on `main`, build, activate, and return the live URL, branch, and environment as JSON |
+| `deploy` | Update the matching Shared Preview or publish `main` to the Live Website. Return `url`, `branch`, and `environment` as JSON. |
+
+pFly passes `PFLY_REVISION`, `PFLY_BRANCH`, and `PFLY_ENVIRONMENT` to `deploy`.
+Live deployments also receive the approved `PFLY_TARGET_URL` and, for a
+one-time Dash approval, `R2WARE_PUBLISH_INTENT`. Send progress and errors to
+stderr. Reserve stdout for the JSON result.
 
 Configure the live hosting target for `main`, push to `origin/main`, and verify:
 
@@ -168,7 +202,8 @@ Configure the live hosting target for `main`, push to `origin/main`, and verify:
 pfly doctor
 ```
 
-`pfly doctor` verifies `origin/main`, prepares project tools, checks all four
-tasks (and may start Local Preview), and never deploys. Once it passes, give
+`pfly doctor` verifies `origin/main`, prepares project tools, starts or reuses
+Local Preview, checks that its URL is reachable, and runs both status tasks.
+It checks that `deploy` exists without running it. Once it passes, give
 the owner the repository URL. On Dash, they can start with preview access and
 create the Shared Preview on first share without an API token.

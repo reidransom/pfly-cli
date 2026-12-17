@@ -273,6 +273,9 @@ func TestEndToEnd_OpenAndPreviewWithBareRepoAndRealMise(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("re-run pfly open failed (code %d): stdout=%q stderr=%q", code, stdout2.String(), stderr2.String())
 	}
+	if !strings.Contains(stdout2.String(), "Reopening your website") || strings.Contains(stdout2.String(), "Downloading") {
+		t.Fatalf("incorrect progress for an existing website: %s", stdout2)
+	}
 	gotContent, err := os.ReadFile(indexPath)
 	if err != nil {
 		t.Fatalf("read index.html: %v", err)

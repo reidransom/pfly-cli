@@ -81,6 +81,21 @@ func TestPrepareWorkspace_MiseTOMLIsDirectory(t *testing.T) {
 	}
 }
 
+func TestPrepareWorkspaceRejectsAmbiguousCeiling(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "parent:other", "website")
+	if err := os.MkdirAll(root, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "mise.toml"), nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	runner := &fakeRunner{}
+	err := New(Options{Runner: runner}).PrepareWorkspace(t.Context(), root)
+	if !errors.Is(err, ErrMiseTrustFailed) || len(runner.calls) != 0 {
+		t.Fatalf("expected refusal before invoking mise, got %v and %d calls", err, len(runner.calls))
+	}
+}
+
 func TestPrepareWorkspace_TrustsExactRootAndInstalls(t *testing.T) {
 	repoRoot := t.TempDir()
 	rootTOML := filepath.Join(repoRoot, "mise.toml")
@@ -102,7 +117,7 @@ func TestPrepareWorkspace_TrustsExactRootAndInstalls(t *testing.T) {
 		runner := &fakeRunner{
 			fn: func(_ context.Context, spec execx.Spec) (execx.Result, error) {
 				return execx.Result{
-					Stdout: "installing ruby 3.4\n",
+					Stdout: "installing jigyll\n",
 					Stderr: "mise progress log\n",
 				}, nil
 			},
@@ -367,7 +382,7 @@ func TestRunPreview_ValidJSONIgnoresStderr(t *testing.T) {
 		fn: func(_ context.Context, spec execx.Spec) (execx.Result, error) {
 			return execx.Result{
 				Stdout: "{\"url\": \"http://127.0.0.1:4000\"}\n",
-				Stderr: "Building site...\nJekyll server ready on 127.0.0.1:4000\n",
+				Stderr: "Building site...\nJigyll server ready on 127.0.0.1:4000\n",
 			}, nil
 		},
 	}

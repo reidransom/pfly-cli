@@ -44,7 +44,7 @@ func (c *Client) RunDeploy(ctx context.Context, repoRoot string, opts DeployOpti
 	runCtx, cancel := withOptionalTimeout(ctx, opts.Timeout)
 	defer cancel()
 	spec := execx.Spec{
-		Name: c.misePath, Dir: filepath.Clean(repoRoot), Env: c.env,
+		Name: c.misePath, Dir: filepath.Clean(repoRoot), Env: c.workspaceEnv(repoRoot),
 		Args:         []string{"run", "--quiet", "--output", "interleave", TaskDeploy},
 		ExtraEnv:     []string{"PFLY_REVISION=" + opts.Revision, "PFLY_BRANCH=" + opts.Branch, "PFLY_ENVIRONMENT=" + opts.Environment},
 		CaptureLimit: 64 << 10,

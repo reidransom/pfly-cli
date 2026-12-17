@@ -523,3 +523,53 @@ func TestPhase2NonTerminalPublish(t *testing.T) {
 	w.state(dir, rev, "")
 	w.log("releases", liveURL+" "+rev+"\n")
 }
+
+func TestWebsiteTrustScope(t *testing.T) {
+	w := newWebsite(t)
+	_, mise := requireHostTools(t)
+	parent := t.TempDir()
+	root := filepath.Join(parent, "website")
+	w.git(parent, "clone", w.origin, root)
+	w.git(root, "switch", "-c", "preview")
+	nested := filepath.Join(root, "pages")
+	if err := os.Mkdir(nested, 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{parent, nested} {
+		w.write(dir, "mise.toml", "[env]\nOUTSIDE_WEBSITE = 'unexpected'\n")
+	}
+
+	// A sibling configuration would otherwise override the root preview task.
+	w.write(root, "mise.local.toml", "[tasks.preview]\nrun = 'exit 99'\n")
+
+	// Inspect from the nested folder without pFly's environment overrides.
+	// The fixture enables MISE_YES, so even install or run can grant trust.
+	checkTrust := func(rootState string) {
+		t.Helper()
+		cmd := exec.Command(mise, "trust", "--show")
+		cmd.Dir, cmd.Env = nested, w.env
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for path, state := range map[string]string{parent: "untrusted", root: rootState, nested: "untrusted"} {
+			real, err := filepath.EvalSymlinks(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(out), real+": "+state+"\n") {
+				t.Fatalf("expected %s to be %s, got %s", real, state, out)
+			}
+		}
+	}
+
+	checkTrust("untrusted")
+	w.run(nested, "", "status").check(t, result{"partial": true, "local_preview": nil, "live_website": nil})
+	checkTrust("untrusted")
+	w.run(parent, "", "open", w.origin).check(t, result{"local_preview_url": w.localURL})
+	checkTrust("trusted")
+	w.run(nested, "", "status").section(t, "local_preview").check(t, result{"url": w.localURL})
+	w.run(nested, "", "preview").check(t, result{"local_preview_url": w.localURL})
+	w.run(nested, "", "share").check(t, result{"url": previewURL})
+	checkTrust("trusted")
+}

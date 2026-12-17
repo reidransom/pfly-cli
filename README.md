@@ -34,6 +34,8 @@ go install github.com/reidransom/pfly-cli/cmd/pfly@latest
 
 See [docs/usage.md](docs/usage.md) for the full guide (`open`, `preview`, `share`, `sync`, `status`, `publish`, `doctor`, and `--json` usage for AI agents).
 
+[Install the pFly skill for Claude Code or OpenCode](docs/usage.md#install-the-pfly-skill) to manage your website in conversation.
+
 ## Development
 
 ```sh
@@ -41,3 +43,14 @@ mise run test
 mise run lint
 mise run build
 ```
+
+### Documentation
+
+[Install Jigyll](https://jigyll.r2ware.app/docs/installation/), then run these commands from the repository root to preview the docs locally.
+
+```sh
+cd docs
+jigyll serve
+```
+
+Open <http://127.0.0.1:4000/>. To build the static site in `docs/_site/` without starting a server, run `jigyll build` from `docs/`.

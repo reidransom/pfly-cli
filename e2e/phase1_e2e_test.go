@@ -1178,13 +1178,17 @@ case "${1:-}" in
     printf '{"origin":"https://r2ware.dev","name":"Linus Dev","email":"linus@example.com","scope":"preview"}\n'
     ;;
   sign-out)
+    if [ "${E2E_AUTH_MODE:-ok}" = "fail" ]; then
+      echo "sign-out failed: password=%s" >&2
+      exit 1
+    fi
     exit 0
     ;;
   *)
     exit 1
     ;;
 esac
-`, bearerSecret, pwSecret, r2gSecret, dashSecret, bearerSecret, r2rSecret, dashSecret, pwSecret)
+`, bearerSecret, pwSecret, r2gSecret, dashSecret, bearerSecret, r2rSecret, dashSecret, pwSecret, pwSecret)
 
 	if err := os.WriteFile(filepath.Join(shimsDir, "git-credential-r2ware"), []byte(helperScript), 0o755); err != nil {
 		t.Fatalf("write audit helper: %v", err)
@@ -1274,6 +1278,33 @@ esac
 		}
 		assertNoSecrets(t, "login fail --json stdout", outJ, allSecrets...)
 		assertNoSecrets(t, "login fail --json --verbose stderr", errJ, allSecrets...)
+	})
+
+	t.Run("logout failure redaction across all modes", func(t *testing.T) {
+		env := append(slices.Clone(baseEnv), "E2E_AUTH_MODE=fail")
+		for _, flags := range [][]string{nil, {"--verbose"}, {"--json"}, {"--json", "--verbose"}} {
+			out, diag, exit := runPfly(t, env, homeDir, append([]string{"logout"}, flags...)...)
+			assertNoSecrets(t, "logout", out+diag, allSecrets...)
+			verbose := slices.Contains(flags, "--verbose")
+			if exit != 1 || strings.Contains(diag, "[verbose]") != verbose {
+				t.Fatalf("logout %v: exit %d stdout=%q stderr=%q", flags, exit, out, diag)
+			}
+			if slices.Contains(flags, "--json") {
+				var r result
+				if err := json.Unmarshal([]byte(out), &r); err != nil || (!verbose && diag != "") {
+					t.Fatalf("logout %v: stdout=%q stderr=%q", flags, out, diag)
+				}
+				r.check(t, result{"ok": false, "command": "logout"})
+				failure := r.section(t, "error")
+				failure.check(t, result{"code": "logout_failed"})
+				if !strings.Contains(failure["details"].(string), "password=[REDACTED]") {
+					t.Fatalf("missing sign-out diagnostic: %v", failure)
+				}
+			} else if out != "" || !strings.Contains(diag, "Could not sign out of your account. Check your connection") ||
+				strings.Contains(diag, "sign-out failed: password=[REDACTED]") != verbose {
+				t.Fatalf("logout %v: stdout=%q stderr=%q", flags, out, diag)
+			}
+		}
 	})
 
 	// 3. Audit `pfly open` & `pfly preview` success and failure (preview stderr secrets + dirty worktree).
