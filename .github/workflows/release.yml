@@ -19,6 +19,8 @@ concurrency:
 
 jobs:
   release:
+    # Both remotes receive tags. Only GitHub publishes the release and cask.
+    if: github.server_url == 'https://github.com'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
