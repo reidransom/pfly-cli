@@ -22,7 +22,10 @@ brew install reidransom/tap/pfly
 
 ```sh
 mise use -g github:reidransom/pfly-cli
+mise exec -- pfly --version
 ```
+
+Mise’s minimum release age can delay updates. To install a specific release such as [v0.2.0](https://github.com/reidransom/pfly-cli/releases/tag/v0.2.0), run `mise use -g github:reidransom/pfly-cli@0.2.0`.
 
 ### Go
 
