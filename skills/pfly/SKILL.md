@@ -18,9 +18,10 @@ Use `pfly` for all website operations and native editing tools for content chang
 
 Follow these steps only when `pfly open`, `preview`, `doctor`, or `login` returns `git_missing` with the Linux arm64 package manager message. If a status or workspace error tells you to run `pfly open`, follow that guidance.
 
-1. Read `/etc/os-release` to identify the distribution. Use its package manager to install the distribution's `git` package if permitted.
-2. Use the agent's normal approval prompt when available. If installation is denied or requires approval or interaction you cannot obtain, stop and ask for that specific step. Never try another installation method after a denial or ask for credentials in chat.
-3. Verify Git with `git --version`. If a mise shim hides the installed executable, check it directly (for example, `/usr/bin/git --version`). Then rerun the original pFly command with the same arguments.
+Read `/etc/os-release` to identify the distribution. If permitted, install its `git` package using the distribution's package manager. Make only one attempt. Use the runner's normal approval prompt when available.
+
+- **Denied or waiting for approval or interaction:** End the turn immediately. Make no more tool calls, including questions, checks or retries. Ask in your reply, “May I install Git so I can open your website?” Adapt the request to the blocked step. Wait for explicit approval. Never ask for credentials in chat.
+- **Installation succeeded:** Verify Git with `git --version`. If a mise shim hides the installed executable, check it directly (for example, `/usr/bin/git --version`). Then rerun the original pFly command with the same arguments.
 
 ## Open, edit and preview
 
