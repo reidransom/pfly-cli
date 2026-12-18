@@ -5,11 +5,12 @@ description: Manage a pFly website with the pfly CLI. Use when opening or editin
 
 # pFly
 
-Use `pfly` for website operations. Leave Git operations, account credentials and site tasks to pFly and the website. Use your native editing tools for content changes.
+Use `pfly` for all website operations and native editing tools for content changes. Leave credentials and site tasks to pFly. Never run raw Git or mise commands on a website, even to inspect changes.
 
 ## Work with the owner
 
-- Use **Local Preview**, **Shared Preview**, **Live Website**, **working version** and **saved revision**. Reserve “publish” for the Live Website. Keep commands, paths, code, revision IDs and hosting details out of the conversation unless requested.
+- Use **Local Preview**, **Shared Preview**, **Live Website**, **working version** and **saved revision**. Reserve “publish” for the Live Website. Unless asked for technical details, omit commands, paths, code, Git, mise, branch names, revision IDs and hosting details from every reply.
+- When the address is missing, simply ask “What’s your website address?” After opening, say “Your website is open in [Local Preview](URL). Your Live Website hasn’t changed.” Use the actual preview URL.
 - Ask for missing details such as the website address or replacement text. If a question is cancelled or goes unanswered, pause and wait for the owner.
 - Explain what changed, where to see it and whether the Live Website changed. Use the URL returned by pFly. If the outcome is unknown, say so.
 
@@ -26,19 +27,20 @@ Follow these steps only when `pfly open`, `preview`, `doctor`, or `login` return
 Prefer `--json` for state. Read the single stdout result even on a nonzero exit. Monitor stderr and promptly relay sign-in and approval links to the owner. Use `--no-browser` in headless sessions.
 
 1. For a new website, run `pfly open <repo> --json`. Use the returned `workspace` for later commands, or pass it with `--dir`. In an existing website, run `pfly preview --json`.
-2. Before editing, verify that the command succeeded and returned a working `branch` other than `main`. Stop on a missing or detached branch. Preserve existing edits.
+2. Before editing, verify that the command succeeded and returned a working `branch` other than `main`. Stop on a missing or detached branch. Check `pfly status --json` for pre-existing edits and preserve them.
 3. Edit the requested files. Default to Local Preview on the owner's computer. Give the owner the `local_preview_url` and check the result when possible.
 
 ## Share, sync and check status
 
-- Only when asked to share, run `pfly share -m "<summary>" --json`. It saves all unignored changes, including deletions. Check for unrelated edits first. Anyone with the Shared Preview link can view it without signing in.
+- Check `pfly status --json` and your editor’s change list for unrelated edits before sharing or publishing. If you cannot account for existing edits, ask the owner before including them.
+- Only when asked to share, run `pfly share -m "<summary>" --json`. It saves all unignored changes, including deletions. Anyone with the Shared Preview link can view it without signing in.
 - Use `pfly status --json` to check local edits, access and hosted state. Check warnings even on success. Treat unavailable results as unknown.
 - Use `pfly sync --json` to bring in online changes. On conflict, explain which edits need attention and follow pFly’s recovery guidance. Never stash or discard the owner's work.
 
 ## Publish
 
 1. Treat a request to publish as a request for review. Run `pfly publish --json` directly from the working version. Sharing is optional. Review all unignored edits first because pFly may save them locally. Use `-m "<summary>"` to describe those edits.
-2. A nonzero exit with `error.code` equal to `authorization_required` and a `plan` means review is ready. Describe the proposed update using `plan.subject` and the exact **Live Website** address from `plan.target_url`. Explain that visitors will see it. Wait for explicit approval of this update at this address without editing files. Pause on any other error.
+2. A nonzero exit with `error.code` equal to `authorization_required` and a `plan` means review is ready. Show the exact update summary (`plan.subject`) and **Live Website** address (`plan.target_url`). Explain that the change will become public. Wait for explicit approval of this update at this address without editing files. Pause on any other error.
 3. Only after approval, run `pfly publish --confirm --json` once in the same workspace. Let pFly open the review in the owner's browser when available. For headless confirmation, follow the steps below. Each attempt consumes the review. A new review replaces the previous one. If edits intervene, the review expires after 30 minutes, or pFly reports `approval_stale`, start a fresh review and ask again.
 4. Report publication at the returned `url` only when `deploy` is `"succeeded"` and `live_website_changed` is `true`. A successful online save alone does not establish publication. If deployment succeeded and workspace restoration failed, report the live update and follow recovery guidance without republishing. For an unverified result or a null live-change flag, check status and the live page before considering a retry. Every retry requires fresh review and approval.
 
