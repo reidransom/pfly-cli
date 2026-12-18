@@ -9,3 +9,15 @@ run = "go test -race ./..."
 [tasks.lint]
 description = "Run Go static checks"
 run = "go vet ./..."
+
+[tasks.docs-build]
+description = "Build the CLI documentation"
+dir = "docs"
+tools = { "github:reidransom/jigyll" = "1.19.0" }
+run = "jigyll build"
+
+[tasks.docs]
+description = "Preview the CLI documentation"
+dir = "docs"
+tools = { "github:reidransom/jigyll" = "1.19.0" }
+run = "jigyll serve"

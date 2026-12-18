@@ -1,5 +1,5 @@
 ---
-layout: guide
+layout: default
 title: Usage
 description: Open a website, preview edits locally, share previews, sync with teammates, and publish to your live site.
 ---

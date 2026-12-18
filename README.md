@@ -49,11 +49,11 @@ mise run build
 
 ### Documentation
 
-[Install Jigyll](https://jigyll.r2ware.app/docs/installation/), then run these commands from the repository root to preview the docs locally.
+Run `mise run docs` and open <http://127.0.0.1:4000/>. Use
+`mise run docs-build` to build the static site in `docs/_site/`.
 
-```sh
-cd docs
-jigyll serve
-```
-
-Open <http://127.0.0.1:4000/>. To build the static site in `docs/_site/` without starting a server, run `jigyll build` from `docs/`.
+Both tasks use Jigyll 1.19.0. The first build downloads the hosted pfly
+theme specified in [docs/_config.yml](docs/_config.yml). To upgrade or roll
+back, change `remote_theme` and restart the preview. Browsers load shared
+assets from that release. Serve the generated search index and SVG sprite
+alongside the HTML on the docs origin.

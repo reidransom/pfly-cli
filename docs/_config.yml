@@ -1,4 +1,16 @@
-title: pFly Docs
+title: CLI
 baseurl: ""
+remote_theme: https://cdn.r2ware.dev/pfly-theme/v1.0.0/
+navigation:
+  - label: Home
+    link: /
+  - label: Usage
+    link: /usage.html
+  - label: Environments
+    link: /usage.html#environments
+  - label: AI agents
+    link: /usage.html#ai-agents
+  - label: Developer setup
+    link: /usage.html#developer-setup
 exclude:
   - _site
