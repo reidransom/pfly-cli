@@ -20,6 +20,8 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+          # The Forgejo runner cannot reach its cache service on restore or save.
+          cache: ${{ github.server_url == 'https://github.com' }}
 
       - run: go vet ./...
       - run: go test -race ./...
