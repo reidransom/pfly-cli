@@ -15,15 +15,7 @@ func EffectivePath(home, miseDataDir, xdgDataHome, currentPath string) string {
 		localBin = filepath.Join(home, ".local", "bin")
 	}
 
-	var miseShims string
-	switch {
-	case miseDataDir != "":
-		miseShims = filepath.Join(miseDataDir, "shims")
-	case xdgDataHome != "":
-		miseShims = filepath.Join(xdgDataHome, "mise", "shims")
-	case home != "":
-		miseShims = filepath.Join(home, ".local", "share", "mise", "shims")
-	}
+	miseShims := MiseShimsDir(home, miseDataDir, xdgDataHome)
 
 	var candidates []string
 	if localBin != "" {
@@ -51,6 +43,20 @@ func EffectivePath(home, miseDataDir, xdgDataHome, currentPath string) string {
 	}
 
 	return strings.Join(result, string(os.PathListSeparator))
+}
+
+// MiseShimsDir returns the shim directory for the effective mise data location.
+func MiseShimsDir(home, miseDataDir, xdgDataHome string) string {
+	switch {
+	case miseDataDir != "":
+		return filepath.Join(miseDataDir, "shims")
+	case xdgDataHome != "":
+		return filepath.Join(xdgDataHome, "mise", "shims")
+	case home != "":
+		return filepath.Join(home, ".local", "share", "mise", "shims")
+	default:
+		return ""
+	}
 }
 
 // LookPathIn searches for an executable named file in the directories named by pathEnv.

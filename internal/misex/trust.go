@@ -24,7 +24,7 @@ func (c *Client) CheckStatusTrust(ctx context.Context, root string, timeout time
 	}
 
 	// Normal mode lists directories. Paranoid mode lists individual files.
-	// Refuse any untrusted parent as run could grant it trust as well.
+	// Refuse any untrusted config in the workspace scope.
 	home, _ := execx.EnvValue(c.env, "HOME")
 	trusted := false
 	for line := range strings.Lines(res.Stdout) {

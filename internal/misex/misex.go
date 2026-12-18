@@ -284,10 +284,6 @@ func (c *Client) RunPreview(ctx context.Context, repoRoot string, timeout time.D
 			commandDetail(res))
 	}
 
-	if stderr := strings.TrimSpace(res.Stderr); stderr != "" {
-		c.verbosef("mise preview stderr: %s", stderr)
-	}
-
 	var result PreviewResult
 	if err := decodeStrictJSONObject(res.Stdout, &result); err != nil {
 		return PreviewResult{}, wrapError(CodePreviewFailed, ErrPreviewFailed, err,
@@ -301,6 +297,9 @@ func (c *Client) RunPreview(ctx context.Context, repoRoot string, timeout time.D
 			formatTaskFailureDetail("preview task returned an invalid URL: "+err.Error(), res))
 	}
 
+	if stderr := strings.TrimSpace(res.Stderr); stderr != "" {
+		c.verbosef("mise preview stderr: %s", stderr)
+	}
 	return result, nil
 }
 
@@ -433,27 +432,48 @@ func (c *Client) RunRemoteStatus(ctx context.Context, repoRoot string, timeout t
 	return result, nil
 }
 
-// mise install and run can implicitly trust parent configs and pick up local
-// task overrides. The ceiling excludes the parent itself from discovery.
-func (c *Client) workspaceEnv(root string) []string {
-	return execx.MergeEnv(c.env,
-		"MISE_CEILING_PATHS="+filepath.Dir(filepath.Clean(root)),
-		"MISE_OVERRIDE_CONFIG_FILENAMES=mise.toml",
-		"MISE_OVERRIDE_TOOL_VERSIONS_FILENAMES=none",
-	)
-}
-
 func (c *Client) execMise(ctx context.Context, dir string, args ...string) (execx.Result, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return c.runner.Run(ctx, execx.Spec{
+	spec, err := c.workspaceSpec(dir, args...)
+	if err != nil {
+		return execx.Result{Stderr: err.Error()}, err
+	}
+	return c.runner.Run(ctx, spec)
+}
+
+func (c *Client) workspaceSpec(dir string, args ...string) (execx.Spec, error) {
+	root, err := filepath.Abs(dir)
+	if err != nil {
+		return execx.Spec{}, err
+	}
+	root, err = filepath.EvalSymlinks(root)
+	if err != nil {
+		return execx.Spec{}, err
+	}
+	// mise install and run automatically trust their active project configs.
+	// Stop discovery before the repository's parent, even from a symlinked path.
+	// Ignore local task overrides and alternate tool version files.
+	env := execx.MergeEnv(c.env,
+		"MISE_OVERRIDE_CONFIG_FILENAMES=mise.toml",
+		"MISE_OVERRIDE_TOOL_VERSIONS_FILENAMES=none",
+	)
+	if parent := filepath.Dir(root); parent != root {
+		if strings.ContainsRune(parent, os.PathListSeparator) {
+			return execx.Spec{}, errors.New("move the workspace to a path without a path-list separator to restrict mise configuration discovery")
+		}
+		ceiling, _ := execx.EnvValue(env, "MISE_CEILING_PATHS")
+		paths := append(filepath.SplitList(ceiling), parent)
+		env = execx.MergeEnv(env, "MISE_CEILING_PATHS="+strings.Join(paths, string(os.PathListSeparator)))
+	}
+	return execx.Spec{
 		Name:        c.misePath,
 		Args:        args,
 		Dir:         dir,
-		Env:         c.workspaceEnv(dir),
+		Env:         env,
 		CancelGrace: miseCancelGrace,
-	})
+	}, nil
 }
 
 func (c *Client) verbosef(format string, args ...any) {

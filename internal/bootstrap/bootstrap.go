@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -36,11 +37,15 @@ const (
 	darwinSystemGitPath     = "/usr/bin/git"
 )
 
-// Options configures a Bootstrapper with injectable OS, filesystem, HTTP, and runner dependencies.
+// ErrDistroGitRequired indicates Linux arm64 bootstrap could not find usable Git.
+var ErrDistroGitRequired = errors.New("distro Git is required on Linux arm64")
+
+// Options configures a Bootstrapper with injectable platform, filesystem, HTTP, and runner dependencies.
 type Options struct {
 	Runner     execx.Runner
 	Printer    *output.Printer
 	GOOS       string
+	GOARCH     string
 	Env        []string
 	HomeDir    string
 	HTTPClient *http.Client
@@ -72,9 +77,11 @@ type Bootstrapper struct {
 	runner       execx.Runner
 	printer      *output.Printer
 	goos         string
+	goarch       string
 	homeDir      string
 	effectiveEnv []string
 	effectivePth string
+	miseShimsDir string
 	httpClient   *http.Client
 	stat         func(string) (os.FileInfo, error)
 	mkdirAll     func(string, os.FileMode) error
@@ -86,6 +93,10 @@ func New(opts Options) *Bootstrapper {
 	goos := opts.GOOS
 	if goos == "" {
 		goos = runtime.GOOS
+	}
+	goarch := opts.GOARCH
+	if goarch == "" {
+		goarch = runtime.GOARCH
 	}
 
 	baseEnv := opts.Env
@@ -141,9 +152,11 @@ func New(opts Options) *Bootstrapper {
 		runner:       runner,
 		printer:      opts.Printer,
 		goos:         goos,
+		goarch:       goarch,
 		homeDir:      homeDir,
 		effectiveEnv: effEnv,
 		effectivePth: effPath,
+		miseShimsDir: execx.MiseShimsDir(homeDir, miseDataDir, xdgDataHome),
 		httpClient:   httpClient,
 		stat:         statFn,
 		mkdirAll:     mkdirAllFn,
@@ -269,6 +282,9 @@ func (b *Bootstrapper) ensureGit(ctx context.Context, misePath string) (string, 
 		b.verbosef("reusing existing git at %s", gitPath)
 		return gitPath, false, nil
 	}
+	if b.isLinuxARM64() {
+		return "", false, ErrDistroGitRequired
+	}
 
 	b.verbosef("installing portable git via mise (%s)", GitDistBackend)
 	res, err := b.runner.Run(ctx, execx.Spec{
@@ -299,15 +315,36 @@ func (b *Bootstrapper) ensureGit(ctx context.Context, misePath string) (string, 
 	return gitPath, true, nil
 }
 
-// findExistingGit resolves git on effective PATH, guarding against the macOS /usr/bin/git stub
-// before executing git. When verifyVersion is true, it also checks `<git> --version`.
+// findExistingGit resolves Git without entering the workspace through a mise shim
+// or invoking the macOS /usr/bin/git stub.
 func (b *Bootstrapper) findExistingGit(ctx context.Context, verifyVersion bool) (string, bool) {
 	gitPath, err := b.lookPath("git")
 	if err != nil || gitPath == "" {
 		return "", false
 	}
 
-	if b.isDarwinGitStub(ctx, gitPath) {
+	if b.isMiseGitShim(gitPath) {
+		misePath, err := b.lookPath("mise")
+		if err == nil {
+			gitPath, err = b.resolveMiseGit(ctx, misePath)
+			if err != nil {
+				b.verbosef("could not resolve Git behind mise shim: %v", err)
+			}
+		}
+		if err != nil {
+			if !b.isLinuxARM64() {
+				return "", false
+			}
+			// An unresolved shim can shadow Git installed by the distro after a failed setup.
+			dirs := slices.DeleteFunc(filepath.SplitList(b.effectivePth), func(dir string) bool {
+				return dir == b.miseShimsDir
+			})
+			gitPath, err = b.lookPathIn("git", strings.Join(dirs, string(os.PathListSeparator)))
+			if err != nil || gitPath == "" || b.isMiseGitShim(gitPath) {
+				return "", false
+			}
+		}
+	} else if b.isDarwinGitStub(ctx, gitPath) {
 		return "", false
 	}
 
@@ -352,21 +389,34 @@ func (b *Bootstrapper) isDarwinGitStub(ctx context.Context, gitPath string) bool
 }
 
 func (b *Bootstrapper) resolveInstalledGit(ctx context.Context, misePath string) (string, error) {
-	if gitPath, err := b.lookPath("git"); err == nil && gitPath != "" {
-		if !b.isDarwinSystemGit(gitPath) {
-			return gitPath, nil
-		}
-		b.verbosef("ignoring macOS %s after mise git install; querying mise which git", gitPath)
+	if gitPath, err := b.lookPath("git"); err == nil && gitPath != "" &&
+		!b.isDarwinSystemGit(gitPath) && !b.isMiseGitShim(gitPath) {
+		return gitPath, nil
 	}
+	return b.resolveMiseGit(ctx, misePath)
+}
 
+// Resolve from HOME so workspace Git operations can run before mise.toml is trusted.
+func (b *Bootstrapper) resolveMiseGit(ctx context.Context, misePath string) (string, error) {
 	gitPath, err := b.miseWhich(ctx, misePath, "git")
 	if err != nil {
 		return "", fmt.Errorf("resolve installed git: %w", err)
 	}
-	if b.isDarwinSystemGit(gitPath) && b.isDarwinGitStub(ctx, gitPath) {
+	if b.isDarwinGitStub(ctx, gitPath) {
 		return "", errors.New("resolved git is macOS /usr/bin/git stub after installing portable git")
 	}
+	if b.isMiseGitShim(gitPath) {
+		return "", errors.New("mise did not resolve Git to a direct executable")
+	}
 	return gitPath, nil
+}
+
+func (b *Bootstrapper) isMiseGitShim(path string) bool {
+	return b.miseShimsDir != "" && filepath.Clean(path) == filepath.Join(b.miseShimsDir, "git")
+}
+
+func (b *Bootstrapper) isLinuxARM64() bool {
+	return b.goos == "linux" && b.goarch == "arm64"
 }
 
 func (b *Bootstrapper) isDarwinSystemGit(path string) bool {
@@ -400,13 +450,18 @@ func (b *Bootstrapper) verifyToolVersion(ctx context.Context, toolPath string) b
 }
 
 func (b *Bootstrapper) lookPath(file string) (string, error) {
-	if b.lookPathFn != nil {
-		return b.lookPathFn(file, b.effectivePth)
-	}
-	if _, isOS := b.runner.(*execx.OSRunner); isOS {
-		return execx.LookPathIn(file, b.effectivePth)
+	_, isOS := b.runner.(*execx.OSRunner)
+	if b.lookPathFn != nil || isOS {
+		return b.lookPathIn(file, b.effectivePth)
 	}
 	return b.runner.LookPath(file)
+}
+
+func (b *Bootstrapper) lookPathIn(file, path string) (string, error) {
+	if b.lookPathFn != nil {
+		return b.lookPathFn(file, path)
+	}
+	return execx.LookPathIn(file, path)
 }
 
 func (b *Bootstrapper) isExecutableFile(path string) bool {

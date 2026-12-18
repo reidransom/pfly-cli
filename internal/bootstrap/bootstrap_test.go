@@ -132,12 +132,13 @@ func TestEnsureBaseTools(t *testing.T) {
 	tests := []struct {
 		name              string
 		goos              string
+		goarch            string
 		home              string
 		initialPaths      map[string]string
 		fsFiles           map[string]fakeFileInfo
 		xcodeSelectStdout string
 		xcodeSelectErr    bool
-		useMiseWhichGit   bool
+		noGitShim         bool
 		wantMisePath      string
 		wantGitPath       string
 		wantMiseInstalled bool
@@ -177,16 +178,17 @@ func TestEnsureBaseTools(t *testing.T) {
 			wantNoXcodeSelect: true,
 		},
 		{
-			name: "darwin with /usr/bin/git stub and failing xcode-select never invokes /usr/bin/git and installs git-dist",
-			goos: "darwin",
-			home: "/Users/alice",
+			name:   "darwin with /usr/bin/git stub and failing xcode-select never invokes /usr/bin/git and installs git-dist",
+			goos:   "darwin",
+			goarch: "arm64",
+			home:   "/Users/alice",
 			initialPaths: map[string]string{
 				"mise": "/Users/alice/.local/bin/mise",
 				"git":  "/usr/bin/git",
 			},
 			xcodeSelectErr:    true,
 			wantMisePath:      "/Users/alice/.local/bin/mise",
-			wantGitPath:       "/Users/alice/.local/share/mise/shims/git",
+			wantGitPath:       "/Users/alice/.local/share/mise/installs/git-dist/bin/git",
 			wantMiseInstalled: false,
 			wantGitInstalled:  true,
 			forbidInvoking:    []string{"/usr/bin/git"},
@@ -201,7 +203,7 @@ func TestEnsureBaseTools(t *testing.T) {
 			},
 			xcodeSelectStdout: "/Library/Developer/CommandLineTools\n",
 			fsFiles:           map[string]fakeFileInfo{},
-			useMiseWhichGit:   true,
+			noGitShim:         true,
 			wantMisePath:      "/Users/alice/.local/bin/mise",
 			wantGitPath:       "/Users/alice/.local/share/mise/installs/git-dist/bin/git",
 			wantMiseInstalled: false,
@@ -221,7 +223,7 @@ func TestEnsureBaseTools(t *testing.T) {
 				"/Library/Developer/CommandLineTools/usr/bin/git": {name: "git", mode: 0o644},
 			},
 			wantMisePath:      "/Users/alice/.local/bin/mise",
-			wantGitPath:       "/Users/alice/.local/share/mise/shims/git",
+			wantGitPath:       "/Users/alice/.local/share/mise/installs/git-dist/bin/git",
 			wantMiseInstalled: false,
 			wantGitInstalled:  true,
 			forbidInvoking:    []string{"/usr/bin/git"},
@@ -250,7 +252,7 @@ func TestEnsureBaseTools(t *testing.T) {
 			home:              "/home/clean",
 			initialPaths:      map[string]string{},
 			wantMisePath:      "/home/clean/.local/bin/mise",
-			wantGitPath:       "/home/clean/.local/share/mise/shims/git",
+			wantGitPath:       "/home/clean/.local/share/mise/installs/git-dist/bin/git",
 			wantMiseInstalled: true,
 			wantGitInstalled:  true,
 			wantNoXcodeSelect: true,
@@ -259,6 +261,10 @@ func TestEnsureBaseTools(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			arch := tc.goarch
+			if arch == "" {
+				arch = "amd64"
+			}
 			installedMisePath := filepath.Join(tc.home, ".local", "bin", "mise")
 			installedGitShim := filepath.Join(tc.home, ".local", "share", "mise", "shims", "git")
 			installedGitDirect := filepath.Join(tc.home, ".local", "share", "mise", "installs", "git-dist", "bin", "git")
@@ -287,10 +293,14 @@ func TestEnsureBaseTools(t *testing.T) {
 					return execx.Result{Stdout: "2026.1.0 linux-x64\n"}, nil
 
 				case strings.HasSuffix(call.Name, "/mise") && slices.Equal(call.Args, []string{"use", "-g", GitDistBackend}):
-					if !tc.useMiseWhichGit {
+					if !tc.noGitShim {
 						runner.SetPath("git", installedGitShim)
 					}
 					return execx.Result{Stdout: "installed git-dist\n"}, nil
+
+				case call.Name == installedGitShim:
+					t.Errorf("Git shim invoked with %v", call.Args)
+					return execx.Result{ExitCode: 1}, errors.New("untrusted workspace")
 
 				case strings.HasSuffix(call.Name, "/mise") && slices.Equal(call.Args, []string{"which", "git"}):
 					return execx.Result{Stdout: installedGitDirect + "\n"}, nil
@@ -314,6 +324,7 @@ func TestEnsureBaseTools(t *testing.T) {
 				Runner:  runner,
 				Printer: printer,
 				GOOS:    tc.goos,
+				GOARCH:  arch,
 				HomeDir: tc.home,
 				Env: []string{
 					"HOME=" + tc.home,
@@ -372,6 +383,90 @@ func TestEnsureBaseTools(t *testing.T) {
 	}
 }
 
+func TestEnsureBaseToolsLinuxARM64(t *testing.T) {
+	home := "/home/fixture"
+	shims := filepath.Join(home, ".local", "share", "mise", "shims")
+	gitShim := filepath.Join(shims, "git")
+	const (
+		misePath  = "/usr/local/bin/mise"
+		distroGit = "/usr/bin/git"
+		miseGit   = "/home/fixture/.local/share/mise/installs/git/bin/git"
+	)
+	for _, tc := range []struct {
+		name          string
+		firstGit      string
+		resolvedGit   string
+		distroPresent bool
+		broken        bool
+		wantGit       string
+	}{
+		{name: "missing"},
+		{name: "broken", firstGit: distroGit, distroPresent: true, broken: true},
+		{name: "distro Git", firstGit: distroGit, distroPresent: true, wantGit: distroGit},
+		{name: "working mise Git", firstGit: gitShim, resolvedGit: miseGit, distroPresent: true, wantGit: miseGit},
+		{name: "unresolved shim only", firstGit: gitShim},
+		{name: "distro Git behind unresolved shim", firstGit: gitShim, distroPresent: true, wantGit: distroGit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := newFakeRunner(nil, func(call recordedCall) (execx.Result, error) {
+				switch {
+				case call.Name == misePath && slices.Equal(call.Args, []string{"--version"}):
+					return execx.Result{}, nil
+				case call.Name == misePath && slices.Equal(call.Args, []string{"which", "git"}):
+					if call.Dir != home {
+						t.Errorf("mise which git directory = %q, want %q", call.Dir, home)
+					}
+					if tc.resolvedGit != "" {
+						return execx.Result{Stdout: tc.resolvedGit + "\n"}, nil
+					}
+					return execx.Result{ExitCode: 1}, errors.New("git is not configured")
+				case (call.Name == distroGit || call.Name == miseGit) && slices.Equal(call.Args, []string{"--version"}):
+					if tc.broken {
+						return execx.Result{ExitCode: 1}, errors.New("git failed")
+					}
+					return execx.Result{}, nil
+				default:
+					t.Fatalf("unexpected command: %s %v", call.Name, call.Args)
+					return execx.Result{}, nil
+				}
+			})
+			b := New(Options{
+				Runner: runner,
+				GOOS:   "linux",
+				GOARCH: "arm64",
+				Env:    []string{"HOME=" + home, "PATH=/usr/bin"},
+				LookPath: func(file, path string) (string, error) {
+					switch file {
+					case "mise":
+						return misePath, nil
+					case "git":
+						if slices.Contains(filepath.SplitList(path), shims) && tc.firstGit != "" {
+							return tc.firstGit, nil
+						}
+						if tc.distroPresent {
+							return distroGit, nil
+						}
+					}
+					return "", exec.ErrNotFound
+				},
+			})
+			tools, err := b.EnsureBaseTools(t.Context())
+			if tc.wantGit == "" {
+				if !errors.Is(err, ErrDistroGitRequired) {
+					t.Fatalf("EnsureBaseTools() = %+v, %v; want distro Git error", tools, err)
+				}
+				return
+			}
+			if err != nil || tools.GitPath != tc.wantGit || tools.GitInstalled {
+				t.Fatalf("EnsureBaseTools() = %+v, %v; want to reuse %q", tools, err, tc.wantGit)
+			}
+			if got := b.ExistingTools(t.Context()).GitPath; got != tc.wantGit {
+				t.Fatalf("ExistingTools().GitPath = %q, want %q", got, tc.wantGit)
+			}
+		})
+	}
+}
+
 func TestEnsureBaseToolsCleanLinuxRealInstallerScript(t *testing.T) {
 	tmpHome := t.TempDir()
 	binDir := t.TempDir()
@@ -400,10 +495,12 @@ if [ "${1:-}" = "--version" ]; then
   echo "2026.3.0 linux-x64 (fake)"
   exit 0
 fi
+git_bin="${HOME}/.local/share/mise/installs/git-dist/bin/git"
 if [ "${1:-}" = "use" ] && [ "${2:-}" = "-g" ] && [ "${3:-}" = "github:Anchorpoint-Software/git-dist" ]; then
   shim_dir="${HOME}/.local/share/mise/shims"
-  mkdir -p "$shim_dir"
-  cat > "${shim_dir}/git" <<'GITEOF'
+  mkdir -p "$shim_dir" "$(dirname "$git_bin")"
+  printf '#!/bin/sh\nexit 1\n' > "${shim_dir}/git"
+  cat > "$git_bin" <<'GITEOF'
 #!/bin/sh
 if [ "${1:-}" = "--version" ]; then
   echo "git version 2.49.0 (portable)"
@@ -411,7 +508,11 @@ if [ "${1:-}" = "--version" ]; then
 fi
 exit 0
 GITEOF
-  chmod +x "${shim_dir}/git"
+  chmod +x "${shim_dir}/git" "$git_bin"
+  exit 0
+fi
+if [ "${1:-}" = "which" ] && [ "${2:-}" = "git" ] && [ -x "$git_bin" ]; then
+  printf '%s\n' "$git_bin"
   exit 0
 fi
 echo "unexpected mise args: $*" >&2
@@ -437,6 +538,7 @@ chmod +x "$MISE_INSTALL_PATH"
 	b := New(Options{
 		Runner:     execx.NewOSRunner(env),
 		GOOS:       "linux",
+		GOARCH:     "amd64",
 		Env:        env,
 		HTTPClient: srv.Client(),
 	})
@@ -447,7 +549,7 @@ chmod +x "$MISE_INSTALL_PATH"
 		t.Fatalf("first EnsureBaseTools() error: %v", err)
 	}
 	wantMise := filepath.Join(tmpHome, ".local", "bin", "mise")
-	wantGit := filepath.Join(tmpHome, ".local", "share", "mise", "shims", "git")
+	wantGit := filepath.Join(tmpHome, ".local", "share", "mise", "installs", "git-dist", "bin", "git")
 	if got.MisePath != wantMise || !got.MiseInstalled {
 		t.Errorf("first run mise = (%q, installed=%v), want (%q, true)", got.MisePath, got.MiseInstalled, wantMise)
 	}
@@ -616,7 +718,7 @@ func TestEnsureR2wareAuthHelperTable(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			home := "/home/alice"
 			misePath := "/home/alice/.local/bin/mise"
-			gitPath := "/home/alice/.local/share/mise/shims/git"
+			gitPath := "/usr/bin/git"
 			helperPath := "/home/alice/.local/share/mise/shims/git-credential-r2ware"
 
 			paths := map[string]string{
@@ -887,7 +989,8 @@ func TestEnsureR2wareAuthHelperGuardsDarwinGitStub(t *testing.T) {
 func TestGlobalMiseInstallsUseHomeDirAndDisableMinReleaseAgeForHelper(t *testing.T) {
 	home := "/home/alice"
 	misePath := "/home/alice/.local/bin/mise"
-	gitPath := "/home/alice/.local/share/mise/shims/git"
+	gitPath := "/home/alice/.local/share/mise/installs/git-dist/bin/git"
+	gitShim := "/home/alice/.local/share/mise/shims/git"
 	helperPath := "/home/alice/.local/share/mise/shims/git-credential-r2ware"
 
 	var gitInstallDir string
@@ -907,7 +1010,7 @@ func TestGlobalMiseInstallsUseHomeDirAndDisableMinReleaseAgeForHelper(t *testing
 			return execx.Result{Stdout: "installed\n"}, nil
 		case call.Name == misePath && slices.Equal(call.Args, []string{"which", "git"}):
 			miseWhichDirs = append(miseWhichDirs, call.Dir)
-			runner.SetPath("git", gitPath)
+			runner.SetPath("git", gitShim)
 			return execx.Result{Stdout: gitPath + "\n"}, nil
 		case call.Name == gitPath && slices.Equal(call.Args, []string{"--version"}):
 			return execx.Result{Stdout: "git version 2.54.0\n"}, nil
@@ -929,6 +1032,7 @@ func TestGlobalMiseInstallsUseHomeDirAndDisableMinReleaseAgeForHelper(t *testing
 	b := New(Options{
 		Runner:  runner,
 		GOOS:    "linux",
+		GOARCH:  "amd64",
 		HomeDir: home,
 		Env:     []string{"HOME=" + home, "PATH=/usr/bin"},
 	})
@@ -949,8 +1053,8 @@ func TestGlobalMiseInstallsUseHomeDirAndDisableMinReleaseAgeForHelper(t *testing
 	if helperInstallMinAge != "0" {
 		t.Errorf("credential helper MISE_MINIMUM_RELEASE_AGE = %q, want %q", helperInstallMinAge, "0")
 	}
-	if len(miseWhichDirs) != 2 {
-		t.Fatalf("expected 2 mise which calls, got %d", len(miseWhichDirs))
+	if len(miseWhichDirs) != 3 {
+		t.Fatalf("expected 3 mise which calls, got %d", len(miseWhichDirs))
 	}
 	for i, dir := range miseWhichDirs {
 		if dir != home {

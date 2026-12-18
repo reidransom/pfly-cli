@@ -74,6 +74,9 @@ func (r syncReport) render(p *output.Printer, err, setupErr error) error {
 		}
 		r.Error = &output.ErrorDetail{Code: failure.Code, Message: failure.Message, Details: failure.Details}
 	}
+	if r.Before != "" {
+		p.Verbosef("Sync revision: %s -> %s", r.Before, r.After)
+	}
 	if p.IsJSON() {
 		if err := p.EnvelopeJSON(failure == nil, "sync", r); err != nil {
 			return err

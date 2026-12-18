@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -43,13 +42,12 @@ func (c *Client) RunDeploy(ctx context.Context, repoRoot string, opts DeployOpti
 
 	runCtx, cancel := withOptionalTimeout(ctx, opts.Timeout)
 	defer cancel()
-	spec := execx.Spec{
-		Name: c.misePath, Dir: filepath.Clean(repoRoot), Env: c.workspaceEnv(repoRoot),
-		Args:         []string{"run", "--quiet", "--output", "interleave", TaskDeploy},
-		ExtraEnv:     []string{"PFLY_REVISION=" + opts.Revision, "PFLY_BRANCH=" + opts.Branch, "PFLY_ENVIRONMENT=" + opts.Environment},
-		CaptureLimit: 64 << 10,
-		CancelGrace:  miseCancelGrace,
+	spec, err := c.workspaceSpec(repoRoot, "run", "--quiet", "--output", "interleave", TaskDeploy)
+	if err != nil {
+		return DeployResult{}, wrapError(CodeDeployFailed, ErrDeployFailed, err, "Could not start the deployment task.", err.Error())
 	}
+	spec.ExtraEnv = []string{"PFLY_REVISION=" + opts.Revision, "PFLY_BRANCH=" + opts.Branch, "PFLY_ENVIRONMENT=" + opts.Environment}
+	spec.CaptureLimit = 64 << 10
 	if opts.Environment == "live" {
 		spec.ExtraEnv = append(spec.ExtraEnv, "PFLY_TARGET_URL="+opts.TargetURL)
 		if opts.PublishIntent != "" {

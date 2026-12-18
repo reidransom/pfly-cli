@@ -19,6 +19,43 @@ share. You can still approve individual live updates later.
 
 Switch into the website folder (`cd acme` above) for the rest of this guide.
 
+### Git on Linux arm64
+
+pFly reuses working Git on Linux arm64. If setup reports `git_missing` and
+asks you to install Git, use your distribution's package manager to install
+the `git` package (for example, `sudo apt install git` on Debian or Ubuntu).
+pFly does not run the package manager. Verify Git with `git --version`, then
+retry the same pFly command. If an old mise shim hides the package's Git,
+check the installed executable directly (for example, `/usr/bin/git --version`).
+
+### Sign in to Dash on Linux
+
+On a desktop, run `pfly login` from your normal user session. Approve the
+sign-in in your browser. The Git credential helper saves the session in your
+unlocked default Secret Service keyring (for example, GNOME Keyring) over the
+user session D-Bus. Later pFly commands can reuse it from that session.
+
+On an SSH or headless machine, run `pfly login --headless`. Open the printed
+approval link in a browser on another device, enter the printed code if needed,
+and approve while the command is running. Headless mode skips opening a browser;
+it still needs a user session D-Bus and an unlocked default Secret Service
+keyring. Run later commands as the same user with access to that keyring. There
+is no credential-file fallback.
+
+If you see `OS keyring operation failed`, make sure the session can reach its
+Secret Service and unlock the default keyring, then retry `pfly login`. On a
+headless machine, arrange for the user session bus and keyring to be running
+and unlocked before starting pFly. On other Linux architectures, if setup
+cannot download portable Git, install Git from your distribution and retry.
+
+Run `pfly logout` from the session that can access your keyring to remove the
+local credential and account metadata. To connect again, run `pfly login`.
+Logout is local; ask your Dash administrator to revoke the server session if
+the credential or machine is lost. pFly keeps only account details such as
+name, email, and access scope in
+`${XDG_STATE_HOME:-$HOME/.local/state}/pfly/auth.json`. Keep sign-in links and
+codes private: they are printed on purpose so you can complete approval.
+
 ## Edit and preview
 
 Open the website folder in your editor, save your changes, and check them in
@@ -134,32 +171,37 @@ again.
 
 ### Install the pFly skill
 
-Install the CLI first. The release archives contain the binary. Get
-`skills/pfly/SKILL.md` separately from the matching version of the
-[pFly source](https://github.com/reidransom/pfly-cli/releases) using the
-**Source code** download or a checkout. From the source folder, run the
-commands for your agent.
+Install the `pfly` CLI and either [Claude Code](https://code.claude.com/docs/en/setup)
+or [OpenCode V2](https://opencode.ai/docs/). The pFly platform archives contain
+only the CLI. Get `skills/pfly/SKILL.md` from the version of the
+[pFly source](https://github.com/reidransom/pfly-cli/releases) that matches
+your CLI. Use a checkout or the release's **Source code** download.
+Run the copy command below from the root of that source tree.
 
-**Claude Code**
-
-```sh
-mkdir -p ~/.claude/skills/pfly
-cp skills/pfly/SKILL.md ~/.claude/skills/pfly/
-```
-
-**OpenCode**
+**Claude Code** ([skill discovery](https://code.claude.com/docs/en/skills#choose-where-skills-load)):
 
 ```sh
-mkdir -p ~/.config/opencode/skills/pfly
-cp skills/pfly/SKILL.md ~/.config/opencode/skills/pfly/
+mkdir -p "$HOME/.claude/skills/pfly"
+cp skills/pfly/SKILL.md "$HOME/.claude/skills/pfly/SKILL.md"
 ```
 
-Start a fresh session. In Claude Code, type `/pfly` to find the skill.
-In OpenCode, ask “Which skill can you use to manage my pFly website?”
-Look for `pfly`. If you use both agents, OpenCode also reads the Claude Code
-location by default, so one copy there is enough.
+Start `claude` in your website folder. Claude Code discovers the skill
+automatically. Use `/skills` to see it or `/pfly` to invoke it directly.
 
-### Work with your agent
+**OpenCode V2** ([skill discovery](https://opencode.ai/docs/skills#discovery)):
+
+```sh
+skill_dir="${XDG_CONFIG_HOME:-$HOME/.config}/opencode/skills/pfly"
+mkdir -p "$skill_dir"
+cp skills/pfly/SKILL.md "$skill_dir/SKILL.md"
+```
+
+Start `opencode` in your website folder. OpenCode discovers the skill
+automatically. To load it explicitly, include `@pfly` in your prompt.
+If you already installed the Claude Code copy, OpenCode discovers that
+directory too, so you can use the same copy for both agents.
+
+### Ask your agent to edit your website
 
 Open the website folder in your coding agent and tell it where to show changes
 and when to pause for review:
@@ -179,6 +221,13 @@ and when to pause for review:
 All commands support `--json`. Before running the
 [confirmation command](#publish-with-json), the agent must show the proposed
 update and destination and get your explicit approval.
+
+If Dash needs browser approval, pFly opens the review in your local browser when
+available. In a headless chat, use a session that stays running and supports
+reading background command output (such as Claude Code with background Bash
+enabled or OpenCode with a running server). The agent should send the Dash
+review link while the confirmation is waiting. Open it and approve the reviewed
+update yourself, then keep the session open until the agent reports the result.
 
 ## Developer setup
 

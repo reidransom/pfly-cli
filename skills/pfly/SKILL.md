@@ -5,13 +5,21 @@ description: Manage a pFly website with the pfly CLI. Use when opening or editin
 
 # pFly
 
-Use `pfly` for website operations. Leave Git, account credentials, tool setup and site tasks to pFly and the website. Use your native editing tools for content changes.
+Use `pfly` for website operations. Leave Git operations, account credentials and site tasks to pFly and the website. Use your native editing tools for content changes.
 
 ## Work with the owner
 
 - Use **Local Preview**, **Shared Preview**, **Live Website**, **working version** and **saved revision**. Reserve “publish” for the Live Website. Keep commands, paths, code, revision IDs and hosting details out of the conversation unless requested.
 - Ask for missing details such as the website address or replacement text. If a question is cancelled or goes unanswered, pause and wait for the owner.
 - Explain what changed, where to see it and whether the Live Website changed. Use the URL returned by pFly. If the outcome is unknown, say so.
+
+## Linux arm64 setup
+
+Follow these steps only when `pfly open`, `preview`, `doctor`, or `login` returns `git_missing` with the Linux arm64 package manager message. If a status or workspace error tells you to run `pfly open`, follow that guidance.
+
+1. Read `/etc/os-release` to identify the distribution. Use its package manager to install the distribution's `git` package if permitted.
+2. Use the agent's normal approval prompt when available. If installation is denied or requires approval or interaction you cannot obtain, stop and ask for that specific step. Never try another installation method after a denial or ask for credentials in chat.
+3. Verify Git with `git --version`. If a mise shim hides the installed executable, check it directly (for example, `/usr/bin/git --version`). Then rerun the original pFly command with the same arguments.
 
 ## Open, edit and preview
 
@@ -30,6 +38,13 @@ Prefer `--json` for state. Read the single stdout result even on a nonzero exit.
 ## Publish
 
 1. Treat a request to publish as a request for review. Run `pfly publish --json` directly from the working version. Sharing is optional. Review all unignored edits first because pFly may save them locally. Use `-m "<summary>"` to describe those edits.
-2. A nonzero exit with `error.code` equal to `authorization_required` and a `plan` means review is ready. Describe the proposed update using `plan.subject` and the exact **Live Website** address from `plan.target_url`. Explain that visitors will see it. Wait for explicit approval of this update at this address. Pause on any other error.
-3. Only after approval, run `pfly publish --confirm --json` in the same workspace. Each attempt consumes the review. A new review replaces the previous one. If edits intervene, the review expires after 30 minutes, or pFly reports `approval_stale`, start a fresh review and ask again.
-4. Check `deploy`, `live_website_changed` and `url`. A successful online save alone does not establish publication. If deployment succeeded and workspace restoration failed, report the live update and follow recovery guidance without republishing. For an unverified result or a null live-change flag, check status and the live page before considering a retry. Every retry requires fresh review and approval.
+2. A nonzero exit with `error.code` equal to `authorization_required` and a `plan` means review is ready. Describe the proposed update using `plan.subject` and the exact **Live Website** address from `plan.target_url`. Explain that visitors will see it. Wait for explicit approval of this update at this address without editing files. Pause on any other error.
+3. Only after approval, run `pfly publish --confirm --json` once in the same workspace. Let pFly open the review in the owner's browser when available. For headless confirmation, follow the steps below. Each attempt consumes the review. A new review replaces the previous one. If edits intervene, the review expires after 30 minutes, or pFly reports `approval_stale`, start a fresh review and ask again.
+4. Report publication at the returned `url` only when `deploy` is `"succeeded"` and `live_website_changed` is `true`. A successful online save alone does not establish publication. If deployment succeeded and workspace restoration failed, report the live update and follow recovery guidance without republishing. For an unverified result or a null live-change flag, check status and the live page before considering a retry. Every retry requires fresh review and approval.
+
+### Headless Dash approval
+
+1. Before confirming, verify that the session can keep a background job alive and read its output while it runs. If it cannot, stop and offer a session with those capabilities or a local browser.
+2. Run the confirmation command with `--no-browser` in the agent's native background shell. In Claude Code, set Bash `run_in_background: true` and use `Read` on the returned output path. In OpenCode, set `shell` `background: true` and use `read` on its returned output file. Keep the session or server alive and use its managed output.
+3. If pFly prints a Dash review URL, send that exact URL to the owner immediately, without other diagnostics. Explain that publication is pending, ask them to review and approve it in their browser, and yield the turn while the job runs. Never approve on their behalf.
+4. Read the completion notification and final JSON from the same job. If the job is lost, report the uncertainty and check status. Never automatically retry `--confirm`.

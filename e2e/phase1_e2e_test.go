@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -152,6 +153,8 @@ func isolatedEnv(t *testing.T, homeDir, pathEnv string, extra ...string) []strin
 		"MISE_CACHE_DIR=" + filepath.Join(homeDir, ".cache", "mise"),
 		"MISE_CONFIG_DIR=" + filepath.Join(homeDir, ".config", "mise"),
 		"MISE_GLOBAL_CONFIG_FILE=" + filepath.Join(homeDir, ".config", "mise", "config.toml"),
+		"MISE_SYSTEM_CONFIG_DIR=" + filepath.Join(homeDir, "system-mise"),
+		"MISE_SYSTEM_CONFIG_FILE=" + filepath.Join(homeDir, "system-mise", "config.toml"),
 		"MISE_TRUSTED_CONFIG_PATHS=",
 		"MISE_YES=1",
 		"MISE_OFFLINE=true",
@@ -302,7 +305,8 @@ if [ "${1:-}" = "use" ] && [ "${2:-}" = "-g" ]; then
     github:Anchorpoint-Software/git-dist)
       cat > "$SHIMS_DIR/git" <<'GITEOF'
 #!/bin/sh
-exec %s "$@"
+echo 'Git shim must not run before workspace trust' >&2
+exit 1
 GITEOF
       chmod 755 "$SHIMS_DIR/git"
       exit 0
@@ -315,6 +319,10 @@ GITEOF
   esac
 fi
 if [ "${1:-}" = "which" ]; then
+  if [ "${2:-}" = "git" ] && [ -x "$SHIMS_DIR/git" ]; then
+    echo %q
+    exit 0
+  fi
   if [ -x "$SHIMS_DIR/${2:-}" ]; then
     echo "$SHIMS_DIR/${2:-}"
     exit 0
@@ -322,7 +330,7 @@ if [ "${1:-}" = "which" ]; then
   exit 1
 fi
 exec %s "$@"
-`, traceFile, realGit, helperSrc, realMise)
+`, traceFile, helperSrc, realGit, realMise)
 
 	mockMiseSrc := filepath.Join(t.TempDir(), "mock-mise.sh")
 	if err := os.WriteFile(mockMiseSrc, []byte(mockMiseBody), 0o755); err != nil {
@@ -394,7 +402,23 @@ func TestE2E_CleanEnvironmentBootstrap(t *testing.T) {
 		"PFLY_MISE_INSTALL_URL="+installerSrv.URL+"/install.sh",
 	)
 
-	// 1. First run on a completely clean HOME + minimal PATH (no mise, no git, no helper, no node/python).
+	wantPortableInstalls := 1
+	if runtime.GOOS == "linux" && runtime.GOARCH == "arm64" {
+		wantPortableInstalls = 0
+		stdout, stderr, code := runPfly(t, env, homeDir, "login", "--headless", "--json")
+		var failure struct {
+			OK    bool
+			Error struct{ Code string }
+		}
+		if code != 1 || stderr != "" || json.Unmarshal([]byte(stdout), &failure) != nil || failure.OK || failure.Error.Code != "git_missing" {
+			t.Fatalf("expected git_missing before installing distro Git; exit=%d stdout=%q stderr=%q", code, stdout, stderr)
+		}
+		if err := os.Symlink(realGit, filepath.Join(minimalBin, "git")); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Finish setup on a minimal PATH without a preinstalled credential helper.
 	stdout, stderr, code := runPfly(t, env, homeDir, "login", "--origin", "https://r2ware.dev", "--headless")
 	if code != 0 {
 		t.Fatalf("pfly login (clean bootstrap) failed with exit %d:\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
@@ -403,7 +427,7 @@ func TestE2E_CleanEnvironmentBootstrap(t *testing.T) {
 		t.Errorf("expected empty stderr on default login success, got:\n%s", stderr)
 	}
 
-	// Verify automatic tool installation happened via mise + git-dist + git-credential-r2ware.
+	// Verify automatic mise and credential-helper installation, plus portable Git where supported.
 	if got := installerHits.Load(); got != 1 {
 		t.Fatalf("expected mise installer HTTP endpoint called once, got %d", got)
 	}
@@ -412,7 +436,11 @@ func TestE2E_CleanEnvironmentBootstrap(t *testing.T) {
 		t.Fatalf("expected executable mise at %s, err=%v", miseBinPath, err)
 	}
 	shimsDir := filepath.Join(homeDir, ".local", "share", "mise", "shims")
-	for _, shim := range []string{"git", "git-credential-r2ware"} {
+	shims := []string{"git-credential-r2ware"}
+	if wantPortableInstalls > 0 {
+		shims = append(shims, "git")
+	}
+	for _, shim := range shims {
 		shimPath := filepath.Join(shimsDir, shim)
 		if info, err := os.Stat(shimPath); err != nil || info.Mode()&0o111 == 0 {
 			t.Fatalf("expected executable shim at %s, err=%v", shimPath, err)
@@ -425,7 +453,6 @@ func TestE2E_CleanEnvironmentBootstrap(t *testing.T) {
 	}
 	trace := string(traceBytes)
 	for _, wantCall := range []string{
-		"mise use -g github:Anchorpoint-Software/git-dist",
 		"mise use -g github:reidransom/git-credential-r2ware",
 		"helper get",
 		"helper whoami --json https://r2ware.dev",
@@ -503,8 +530,7 @@ func TestE2E_CleanEnvironmentBootstrap(t *testing.T) {
 	// Confirm ZERO shell RC files were created or modified.
 	assertNoShellRCFiles(t, homeDir)
 
-	// 2. Second run on the SAME minimal PATH (still without mise/git in caller PATH):
-	// pfly must resolve ~/.local/bin/mise and shims automatically and reuse them (AC #3).
+	// 2. Second run on the same minimal PATH must reuse the tools (AC #3).
 	stdout2, stderr2, code2 := runPfly(t, env, homeDir, "login", "--origin", "https://r2ware.dev", "--headless")
 	if code2 != 0 {
 		t.Fatalf("second pfly login failed (exit %d):\nstdout:\n%s\nstderr:\n%s", code2, stdout2, stderr2)
@@ -517,8 +543,8 @@ func TestE2E_CleanEnvironmentBootstrap(t *testing.T) {
 		t.Fatalf("read traceFile after second login: %v", err)
 	}
 	traceAfter := string(traceAfterBytes)
-	if count := strings.Count(traceAfter, "mise use -g github:Anchorpoint-Software/git-dist"); count != 1 {
-		t.Errorf("git-dist should only be installed once; count = %d", count)
+	if count := strings.Count(traceAfter, "mise use -g github:Anchorpoint-Software/git-dist"); count != wantPortableInstalls {
+		t.Errorf("git-dist installs = %d, want %d", count, wantPortableInstalls)
 	}
 	if count := strings.Count(traceAfter, "mise use -g github:reidransom/git-credential-r2ware"); count != 1 {
 		t.Errorf("git-credential-r2ware should only be installed once; count = %d", count)
@@ -741,36 +767,11 @@ printf '{"url":"https://example.com","branch":"preview","environment":"preview"}
 	if _, err := os.Stat(deployMarker); !os.IsNotExist(err) {
 		t.Fatalf("deploy task must never be invoked by open or preview")
 	}
-}
 
-func copyTreeReadOnly(t *testing.T, src, dst string) {
-	t.Helper()
-	info, err := os.Stat(src)
-	if err != nil {
-		t.Fatalf("stat %s: %v", src, err)
-	}
-	if !info.IsDir() {
-		data, err := os.ReadFile(src)
-		if err != nil {
-			t.Fatalf("read %s: %v", src, err)
-		}
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-			t.Fatalf("mkdir %s: %v", filepath.Dir(dst), err)
-		}
-		if err := os.WriteFile(dst, data, info.Mode().Perm()); err != nil {
-			t.Fatalf("write %s: %v", dst, err)
-		}
-		return
-	}
-	if err := os.MkdirAll(dst, 0o755); err != nil {
-		t.Fatalf("mkdir %s: %v", dst, err)
-	}
-	entries, err := os.ReadDir(src)
-	if err != nil {
-		t.Fatalf("readdir %s: %v", src, err)
-	}
-	for _, entry := range entries {
-		copyTreeReadOnly(t, filepath.Join(src, entry.Name()), filepath.Join(dst, entry.Name()))
+	out, diag, exit := runPfly(t, env, workParent, "open", bareRepo, "--no-browser", "--verbose")
+	if exit != 0 || !strings.Contains(out, "✓ Reopening your website\n") ||
+		strings.Contains(out, "Downloading your website") || !strings.Contains(diag, "[verbose] reusing existing workspace") {
+		t.Fatalf("repeat open: exit %d stdout=%q stderr=%q", exit, out, diag)
 	}
 }
 
@@ -861,34 +862,9 @@ func TestE2E_DoctorContractValidation(t *testing.T) {
 	}
 	env := isolatedEnv(t, homeDir, strings.Join(pathDirs, string(os.PathListSeparator)))
 
-	// Create a temp copy of a Jigyll-style site modeled on /home/reid/sites/expfly (read-only copy).
-	siteDir := filepath.Join(t.TempDir(), "expfly-copy")
-	if err := os.MkdirAll(siteDir, 0o755); err != nil {
-		t.Fatalf("mkdir siteDir: %v", err)
-	}
-
-	expflyRef := "/home/reid/sites/expfly"
-	copiedFromExpfly := false
-	if _, err := os.Stat(filepath.Join(expflyRef, "_config.yml")); err == nil {
-		for _, item := range []string{"_config.yml", "_layouts", "assets", "index.md", "404.html"} {
-			if _, statErr := os.Stat(filepath.Join(expflyRef, item)); statErr == nil {
-				copyTreeReadOnly(t, filepath.Join(expflyRef, item), filepath.Join(siteDir, item))
-			}
-		}
-		copiedFromExpfly = true
-	} else {
-		if err := os.WriteFile(filepath.Join(siteDir, "_config.yml"), []byte("title: Fixture Site\n"), 0o644); err != nil {
-			t.Fatalf("write _config.yml: %v", err)
-		}
-		if err := os.MkdirAll(filepath.Join(siteDir, "_layouts"), 0o755); err != nil {
-			t.Fatalf("mkdir _layouts: %v", err)
-		}
-		if err := os.WriteFile(filepath.Join(siteDir, "_layouts", "default.html"), []byte("<!doctype html><html><body>{{ content }}</body></html>\n"), 0o644); err != nil {
-			t.Fatalf("write default.html: %v", err)
-		}
-		if err := os.WriteFile(filepath.Join(siteDir, "index.md"), []byte("---\nlayout: default\ntitle: Home\n---\n<h1>Hello Fixture</h1>\n"), 0o644); err != nil {
-			t.Fatalf("write index.md: %v", err)
-		}
+	siteDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(siteDir, "index.html"), []byte("<!doctype html><html><body><h1>Hello Fixture</h1></body></html>\n"), 0o644); err != nil {
+		t.Fatalf("write index.html: %v", err)
 	}
 
 	port := allocateFreeLoopbackPort(t)
@@ -902,16 +878,8 @@ func TestE2E_DoctorContractValidation(t *testing.T) {
 		stopPIDFileProcess(t, pidFile)
 	})
 
-	// Use real `jigyll serve` when available on host; fall back to tiny Go static HTTP server.
-	var startServerCmd string
-	if jigyllPath, err := exec.LookPath("jigyll"); err == nil {
-		t.Logf("using real jigyll binary at %s (expfly_ref_copied=%v)", jigyllPath, copiedFromExpfly)
-		startServerCmd = fmt.Sprintf(`%q serve --host 127.0.0.1 --port %d </dev/null >%q 2>&1 &`, jigyllPath, port, logFile)
-	} else {
-		fallbackBin := buildStaticPreviewServerBinary(t)
-		t.Logf("jigyll not on PATH; using compiled static preview server at %s", fallbackBin)
-		startServerCmd = fmt.Sprintf(`%q -addr 127.0.0.1:%d -dir . </dev/null >%q 2>&1 &`, fallbackBin, port, logFile)
-	}
+	serverBin := buildStaticPreviewServerBinary(t)
+	startServerCmd := fmt.Sprintf(`%q -addr 127.0.0.1:%d -dir . </dev/null >%q 2>&1 &`, serverBin, port, logFile)
 
 	miseTOML := fmt.Sprintf(`[tasks.preview]
 description = "Start Local Preview"
@@ -1254,6 +1222,13 @@ esac
 		}
 		assertNoSecrets(t, "login fail human stderr", errH, allSecrets...)
 
+		outV, errV, codeV := runPfly(t, failEnv, homeDir, "login", "--origin", "https://r2ware.dev", "--headless", "--verbose")
+		assertNoSecrets(t, "login fail verbose", outV+errV, allSecrets...)
+		if codeV != codeH || outV != "" || !strings.Contains(errV, errH) || !strings.Contains(errV, "[verbose]") ||
+			strings.Count(errV, "auth failed:") != 1 {
+			t.Errorf("unexpected verbose login failure: exit %d stdout=%q stderr=%q", codeV, outV, errV)
+		}
+
 		outJ, errJ, codeJ := runPfly(t, failEnv, homeDir, "login", "--origin", "https://r2ware.dev", "--headless", "--json", "--verbose")
 		if codeJ == 0 {
 			t.Fatalf("expected login --json failure exit code != 0")
@@ -1321,6 +1296,10 @@ if [ "${E2E_PREVIEW_FAIL:-0}" = "1" ]; then
   exit 1
 fi
 echo "debug: Authorization: Bearer %s password=%s token=%s env=%s" >&2
+if [ "${E2E_PREVIEW_FAIL:-0}" = "malformed" ]; then
+  echo "invalid result"
+  exit 0
+fi
 printf '{"url":%q}\n'
 '''
 
@@ -1390,6 +1369,8 @@ run = "exit 99"
 		}
 		checkFailure(append(slices.Clone(baseEnv), "E2E_PREVIEW_FAIL=1"), "preview_failed", "Could not start Local Preview.",
 			"Ask the developer to check the Local Preview setup.", "preview crash: Authorization: Bearer [REDACTED]")
+		checkFailure(append(slices.Clone(baseEnv), "E2E_PREVIEW_FAIL=malformed"), "preview_failed", "Could not start Local Preview.",
+			"Ask the developer to check the Local Preview setup.", "debug: Authorization: Bearer [REDACTED]")
 
 		// Failure: dirty worktree on main -> safe rejection with human message.
 		runGitOrFail(t, realGit, baseEnv, clonedDir, "checkout", "main")

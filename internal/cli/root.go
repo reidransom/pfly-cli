@@ -47,6 +47,7 @@ type App struct {
 	Environ     func() []string
 	Getwd       func() (string, error)
 	GOOS        string
+	GOARCH      string
 }
 
 // NewApp constructs an App configured with standard OS streams and dependencies.
@@ -122,6 +123,7 @@ func (a *App) newBootstrapper() *bootstrap.Bootstrapper {
 		Runner:  a.Runner,
 		Printer: a.Printer,
 		GOOS:    a.GOOS,
+		GOARCH:  a.GOARCH,
 		Env:     a.baseEnv(),
 	})
 }
@@ -244,7 +246,10 @@ func ExecuteCommand(root *cobra.Command, app *App, args []string) int {
 	}
 
 	var cliErr *CLIError
-	if !errors.As(err, &cliErr) {
+	if errors.Is(err, bootstrap.ErrDistroGitRequired) {
+		cliErr = NewError("git_missing", "Git is missing or unusable on Linux arm64. Install the git package with your distribution's package manager, then retry the same pFly command.")
+		err = cliErr
+	} else if !errors.As(err, &cliErr) {
 		cliErr = NewError("cli_error", err.Error())
 	}
 	if cliErr.Silent {

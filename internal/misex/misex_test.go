@@ -96,6 +96,36 @@ func TestPrepareWorkspaceRejectsAmbiguousCeiling(t *testing.T) {
 	}
 }
 
+func TestWorkspaceSpecIsolatesSymlinkedWorkspace(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "website")
+	if err := os.Mkdir(root, 0755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(root, link); err != nil {
+		t.Fatal(err)
+	}
+	parent, err := filepath.EvalSymlinks(filepath.Dir(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	existing := t.TempDir()
+	client := New(Options{Env: []string{"MISE_CEILING_PATHS=" + existing}})
+	spec, err := client.workspaceSpec(link, "run", TaskDeploy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range map[string]string{
+		"MISE_CEILING_PATHS":                    existing + string(os.PathListSeparator) + parent,
+		"MISE_OVERRIDE_CONFIG_FILENAMES":        "mise.toml",
+		"MISE_OVERRIDE_TOOL_VERSIONS_FILENAMES": "none",
+	} {
+		if got, _ := execx.EnvValue(spec.Env, key); got != want {
+			t.Errorf("%s = %q, want %q", key, got, want)
+		}
+	}
+}
+
 func TestPrepareWorkspace_TrustsExactRootAndInstalls(t *testing.T) {
 	repoRoot := t.TempDir()
 	rootTOML := filepath.Join(repoRoot, "mise.toml")
