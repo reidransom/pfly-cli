@@ -1,9 +1,6 @@
 package cli
 
 import (
-	"net/url"
-	"strings"
-
 	"github.com/spf13/cobra"
 
 	"github.com/reidransom/pfly-cli/internal/auth"
@@ -159,12 +156,7 @@ func needsR2wareAuth(target gitx.RepoTarget) bool {
 	case gitx.TargetKindSlug:
 		return true
 	case gitx.TargetKindHTTPS:
-		u, err := url.Parse(target.Origin)
-		if err != nil {
-			return false
-		}
-		host := strings.ToLower(strings.TrimSpace(u.Hostname()))
-		return host == "r2ware.dev" || strings.HasSuffix(host, ".r2ware.dev")
+		return auth.ValidTaskOrigin(target.Origin)
 	default:
 		return false
 	}

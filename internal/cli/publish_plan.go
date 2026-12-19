@@ -39,15 +39,15 @@ func (a *App) reviewPublish(ctx context.Context, w *lockedWorkspace, r *deployme
 			return nil, err
 		}
 	}
-	prepared := false
+	var preparedDestination string
 	if !confirm {
 		var err error
-		prepared, err = w.savePendingChanges(ctx, r, message)
+		preparedDestination, err = w.savePendingChanges(ctx, r, message)
 		if err != nil {
 			return nil, err
 		}
 	}
-	p, err := w.planPublishWithPrepared(ctx, r, nil, prepared)
+	p, err := w.planPublishWithPrepared(ctx, r, nil, preparedDestination)
 	if err != nil {
 		return nil, err
 	}
@@ -74,34 +74,34 @@ func (a *App) reviewPublish(ctx context.Context, w *lockedWorkspace, r *deployme
 
 // savePendingChanges commits dirty edits on the working branch prior to review
 // so users can publish directly after Local Preview without running pfly share.
-// Never called during --confirm.
-func (w *lockedWorkspace) savePendingChanges(ctx context.Context, r *deploymentReport, message string) (bool, error) {
+// Return the destination prepared for saving, or empty if no setup was needed.
+func (w *lockedWorkspace) savePendingChanges(ctx context.Context, r *deploymentReport, message string) (string, error) {
 	start, err := w.git.Snapshot(ctx, w.root)
 	r.Branch, r.WorkspaceBranch, r.Revision = gitx.DefaultLiveBranch, start.Branch, start.Revision
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	if !start.Dirty {
-		return false, nil
+		return "", nil
 	}
 	if strings.TrimSpace(message) == "" {
-		return false, NewError("invalid_message", "Provide a nonempty revision message or omit --message.")
+		return "", NewError("invalid_message", "Provide a nonempty revision message or omit --message.")
 	}
 	if err := start.RequireWorkingBranch(false); err != nil {
-		return false, err
+		return "", err
 	}
 	if err := w.git.CheckMainAvailable(ctx, w.root); err != nil {
-		return false, err
+		return "", err
 	}
-	dest, err := w.git.PushDestination(ctx, w.root)
+	dest, err := w.git.VerifyDestination(ctx, w.root, start)
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	if _, err := dashPublishTarget(dest); err != nil {
-		return false, err
+		return "", err
 	}
 	if err := w.prepareDeploy(ctx); err != nil {
-		return false, err
+		return "", err
 	}
 	saved, created, err := w.git.SaveWorkingVersion(ctx, w.root, start, message)
 	r.WorkspaceBranch, r.CommitCreated = saved.Branch, created
@@ -110,22 +110,22 @@ func (w *lockedWorkspace) savePendingChanges(ctx context.Context, r *deploymentR
 	}
 	if err != nil {
 		r.recordSaveFailure(err, "publishing")
-		return true, err
+		return "", err
 	}
-	return true, nil
+	return dest, nil
 }
 
 // Recompute the plan immediately before switching, including after any browser approval.
 func (w *lockedWorkspace) revalidatePublish(ctx context.Context, approved *publishPlan) error {
-	_, err := w.planPublishWithPrepared(ctx, &deploymentReport{}, approved, true)
+	_, err := w.planPublish(ctx, &deploymentReport{}, approved)
 	return err
 }
 
 func (w *lockedWorkspace) planPublish(ctx context.Context, r *deploymentReport, approved *publishPlan) (*publishPlan, error) {
-	return w.planPublishWithPrepared(ctx, r, approved, false)
+	return w.planPublishWithPrepared(ctx, r, approved, "")
 }
 
-func (w *lockedWorkspace) planPublishWithPrepared(ctx context.Context, r *deploymentReport, approved *publishPlan, prepared bool) (*publishPlan, error) {
+func (w *lockedWorkspace) planPublishWithPrepared(ctx context.Context, r *deploymentReport, approved *publishPlan, preparedDestination string) (*publishPlan, error) {
 	s, err := w.git.Snapshot(ctx, w.root)
 	r.Branch, r.WorkspaceBranch, r.Revision = gitx.DefaultLiveBranch, s.Branch, s.Revision
 	if err != nil {
@@ -140,7 +140,7 @@ func (w *lockedWorkspace) planPublishWithPrepared(ctx context.Context, r *deploy
 	if err := w.git.CheckMainAvailable(ctx, w.root); err != nil {
 		return nil, err
 	}
-	dest, err := w.git.PushDestination(ctx, w.root)
+	dest, err := w.git.VerifyDestination(ctx, w.root, s)
 	if err != nil {
 		return nil, err
 	}
@@ -148,7 +148,7 @@ func (w *lockedWorkspace) planPublishWithPrepared(ctx context.Context, r *deploy
 	if err != nil {
 		return nil, err
 	}
-	if (dash.Origin != "" && gitx.NormalizeRepoURL(dest) != s.Origin) || (approved != nil && dest != approved.destination) {
+	if (preparedDestination != "" && preparedDestination != dest) || (approved != nil && dest != approved.destination) {
 		return nil, approvalStale()
 	}
 	heads, err := w.git.Fetch(ctx, w.root, gitx.DefaultLiveBranch)
@@ -179,10 +179,16 @@ func (w *lockedWorkspace) planPublishWithPrepared(ctx context.Context, r *deploy
 	if err != nil {
 		return nil, err
 	}
-	if approved == nil && !prepared {
+	if approved == nil && preparedDestination == "" {
+		if _, err := w.git.VerifyDestination(ctx, w.root, s); err != nil {
+			return nil, err
+		}
 		if err := w.prepareDeploy(ctx); err != nil {
 			return nil, err
 		}
+	}
+	if _, err := w.git.VerifyDestination(ctx, w.root, s); err != nil {
+		return nil, err
 	}
 	status, err := w.mise.RunRemoteStatus(ctx, w.root, misex.DefaultTaskTimeout)
 	target := liveTarget(status)
@@ -201,6 +207,9 @@ func (w *lockedWorkspace) planPublishWithPrepared(ctx context.Context, r *deploy
 	}
 
 	// A status task or another client may have changed the checkout or live tip.
+	if _, err := w.git.VerifyDestination(ctx, w.root, s); err != nil {
+		return nil, err
+	}
 	base, exists, err := w.git.RemoteHead(ctx, w.root, p.TargetBranch)
 	if err != nil {
 		return nil, err
@@ -215,6 +224,13 @@ func (w *lockedWorkspace) planPublishWithPrepared(ctx context.Context, r *deploy
 	}
 	if err := current.RequireWorkingBranch(true); err != nil {
 		return nil, err
+	}
+	finalDest, err := w.git.VerifyDestination(ctx, w.root, current)
+	if err != nil {
+		return nil, err
+	}
+	if finalDest != dest {
+		return nil, approvalStale()
 	}
 	p.source = current
 	return p, ctx.Err()

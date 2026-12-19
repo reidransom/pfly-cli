@@ -374,7 +374,7 @@ func (c *Client) RepoRoot(ctx context.Context, dir string) (string, error) {
 	return filepath.Clean(root), nil
 }
 
-// OriginURL returns the configured URL for the "origin" remote in repoDir.
+// OriginURL returns the effective fetch URL for origin, preserving its exact bytes.
 func (c *Client) OriginURL(ctx context.Context, repoDir string) (string, error) {
 	res, err := c.execGit(ctx, repoDir, "remote", "get-url", "origin")
 	if err != nil {
@@ -385,7 +385,7 @@ func (c *Client) OriginURL(ctx context.Context, repoDir string) (string, error) 
 		}
 		return "", newError(CodeGitCommand, ErrGitCommand, "Cannot read the origin URL.", "")
 	}
-	return strings.TrimSpace(res.Stdout), nil
+	return strings.TrimSuffix(res.Stdout, "\n"), nil
 }
 
 // CurrentBranch returns the active branch name in repoDir, or ErrDetachedHead if HEAD is detached.

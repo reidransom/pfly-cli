@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strings"
 	"time"
+
+	"github.com/reidransom/pfly-cli/internal/execx"
 )
 
 const CodeIdentityMissing = "identity_missing"
@@ -17,7 +19,7 @@ func (c *Client) SaveWorkingVersion(ctx context.Context, dir string, start Snaps
 	if err := start.RequireWorkingBranch(false); err != nil {
 		return start, false, err
 	}
-	if _, err := c.PushDestination(ctx, dir); err != nil {
+	if _, err := c.VerifyDestination(ctx, dir, start); err != nil {
 		return start, false, err
 	}
 	// Check the advertised default before staging, even when origin/HEAD is stale.
@@ -57,7 +59,7 @@ func (c *Client) SaveWorkingVersion(ctx context.Context, dir string, start Snaps
 	if err != nil {
 		return current, false, err
 	}
-	if saved.Branch != start.Branch || saved.Origin != start.Origin {
+	if saved.Branch != start.Branch {
 		return saved, false, workspaceChanged()
 	}
 	if saved.Revision == start.Revision && commitErr != nil {
@@ -69,6 +71,12 @@ func (c *Client) SaveWorkingVersion(ctx context.Context, dir string, start Snaps
 	}
 	if commitErr != nil {
 		return saved, true, commitErr
+	}
+	if saved.Origin != start.Origin || saved.originDigest != start.originDigest {
+		return saved, true, workspaceChanged()
+	}
+	if _, err := c.VerifyDestination(check, dir, start); err != nil {
+		return saved, true, err
 	}
 	return saved, true, saved.RequireWorkingBranch(true)
 }
@@ -82,15 +90,31 @@ func (c *Client) checkWorkspace(ctx context.Context, dir string, expected Snapsh
 	if err != nil {
 		return expected, err
 	}
-	if current.Origin != expected.Origin || current.Branch != expected.Branch || current.Revision != expected.Revision {
+	if current.Origin != expected.Origin || current.originDigest != expected.originDigest ||
+		current.Branch != expected.Branch || current.Revision != expected.Revision {
 		return current, workspaceChanged()
 	}
-	return current, current.requireWritable(clean)
+	if err := current.requireWritable(clean); err != nil {
+		return current, err
+	}
+	_, err = c.VerifyDestination(ctx, dir, expected)
+	return current, err
 }
 
-// VerifyDeploy checks the advertised destination, then the current workspace,
-// immediately before running the preview or live deployment task.
+// VerifyLocal checks the clean checkout and effective URLs without consulting
+// origin, including when the checkout is a partial clone.
+func (c Client) VerifyLocal(ctx context.Context, dir string, expected Snapshot) error {
+	c.env = execx.MergeEnv(c.env, "GIT_NO_LAZY_FETCH=1")
+	_, err := c.checkWorkspace(ctx, dir, expected, true)
+	return err
+}
+
+// VerifyDeploy checks the exact checkout before contacting origin and again
+// after the fresh tip lookup, in case it changed while waiting.
 func (c *Client) VerifyDeploy(ctx context.Context, dir string, expected Snapshot) error {
+	if err := c.VerifyLocal(ctx, dir, expected); err != nil {
+		return err
+	}
 	heads, err := c.remoteHeads(ctx, dir, expected.Branch)
 	if err != nil {
 		return err
@@ -98,6 +122,5 @@ func (c *Client) VerifyDeploy(ctx context.Context, dir string, expected Snapshot
 	if heads.Working != expected.Revision {
 		return newError(CodeSyncRequired, ErrSyncRequired, "The online revision changed. Sync and review your website again.", "")
 	}
-	_, err = c.checkWorkspace(ctx, dir, expected, true)
-	return err
+	return c.VerifyLocal(ctx, dir, expected)
 }

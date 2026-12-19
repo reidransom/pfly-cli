@@ -38,7 +38,7 @@ func (c *Client) SwitchForPublish(ctx context.Context, dir string, source Snapsh
 	} else {
 		args = append(args, DefaultLiveBranch)
 	}
-	p.Live = Snapshot{Branch: DefaultLiveBranch, Origin: source.Origin, Revision: start}
+	p.Live = Snapshot{Branch: DefaultLiveBranch, Origin: source.Origin, originDigest: source.originDigest, Revision: start}
 	if _, err := c.runGit(ctx, dir, args...); err != nil {
 		return p, err
 	}

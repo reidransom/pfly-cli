@@ -52,6 +52,9 @@ func (a *App) share(ctx context.Context, r *deploymentReport, dir, message strin
 	if err := start.RequireWorkingBranch(false); err != nil {
 		return err
 	}
+	if _, err := w.git.VerifyDestination(ctx, w.root, start); err != nil {
+		return err
+	}
 	if err := w.prepareDeploy(ctx); err != nil {
 		return err
 	}

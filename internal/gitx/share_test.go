@@ -11,7 +11,7 @@ import (
 )
 
 func TestSaveWorkingVersion(t *testing.T) {
-	for _, mode := range []string{"identity", "hook refusal", "hook edit", "reversed", "default changed", "branch changed"} {
+	for _, mode := range []string{"identity", "hook refusal", "hook edit", "hook changes URL", "reversed", "default changed", "branch changed"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			g := newTestGitEnv(t)
@@ -36,6 +36,9 @@ func TestSaveWorkingVersion(t *testing.T) {
 			case "hook edit":
 				write(".git/hooks/post-commit", "#!/bin/sh\necho unexpected > new-file\n")
 				want = ErrDirtyWorktree
+			case "hook changes URL":
+				write(".git/hooks/post-commit", "#!/bin/sh\ngit remote set-url origin \"file://$(git remote get-url origin)\"\n")
+				want = ErrWorkspaceChanged
 			case "reversed":
 				g.runGit(dir, "add", "index.html")
 				write("index.html", "<h1>Live v1</h1>\n")
@@ -49,7 +52,7 @@ func TestSaveWorkingVersion(t *testing.T) {
 			}
 			saved, created, err := g.client.SaveWorkingVersion(t.Context(), dir, start, "Save edits")
 			if !errors.Is(err, want) || (err != nil && strings.Contains(err.Error(), "hook-secret")) ||
-				created != (mode == "hook edit") || saved.Revision != g.snapshot(dir).Revision || created != (saved.Revision != start.Revision) {
+				created != (mode == "hook edit" || mode == "hook changes URL") || saved.Revision != g.snapshot(dir).Revision || created != (saved.Revision != start.Revision) {
 				t.Fatalf("unexpected save: %+v created=%v err=%v", saved, created, err)
 			}
 			if staged := g.runGit(dir, "diff", "--cached", "--name-only"); (staged != "") != (mode == "hook refusal") {

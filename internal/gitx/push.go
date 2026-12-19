@@ -2,6 +2,7 @@ package gitx
 
 import (
 	"context"
+	"crypto/sha256"
 	"slices"
 	"strings"
 
@@ -31,6 +32,19 @@ func (c *Client) PushDestination(ctx context.Context, dir string) (string, error
 	return dest, nil
 }
 
+// VerifyDestination checks both effective URLs against the original checkout.
+// Snapshot.Origin alone hides changes such as a removed .git suffix or added userinfo.
+func (c *Client) VerifyDestination(ctx context.Context, dir string, expected Snapshot) (string, error) {
+	dest, err := c.PushDestination(ctx, dir)
+	if err != nil {
+		return "", err
+	}
+	if sha256.Sum256([]byte(dest)) != expected.originDigest {
+		return "", workspaceChanged()
+	}
+	return dest, nil
+}
+
 // Push sends only the expected checked-out commit to the same branch on origin.
 // A caller publishing main must have confirmed the plan and switched to main.
 // A tracking failure after a successful push preserves the push outcome.
@@ -41,7 +55,7 @@ func (c *Client) Push(ctx context.Context, dir string, expected Snapshot, track 
 // PushPublication confines a one-time approval to the reviewed live push.
 // Other providers and full publish sessions need no additional header.
 func (c *Client) PushPublication(ctx context.Context, dir string, expected Snapshot, repository, intent string) (string, error) {
-	if expected.Branch != DefaultLiveBranch || (intent != "" && repository == "") {
+	if expected.Branch != DefaultLiveBranch || repository == "" {
 		return PushNotAttempted, workspaceChanged()
 	}
 	return c.push(ctx, dir, expected, false, repository, intent)
@@ -51,6 +65,13 @@ func (c *Client) push(ctx context.Context, dir string, expected Snapshot, track 
 	if err := expected.requireWritable(true); err != nil {
 		return PushNotAttempted, err
 	}
+	dest, err := c.VerifyDestination(ctx, dir, expected)
+	if err != nil {
+		return PushNotAttempted, err
+	}
+	if repository != "" && dest != repository {
+		return PushNotAttempted, workspaceChanged()
+	}
 	heads, err := c.remoteHeads(ctx, dir, expected.Branch)
 	if err != nil {
 		return PushNotAttempted, err
@@ -58,22 +79,8 @@ func (c *Client) push(ctx context.Context, dir string, expected Snapshot, track 
 	if expected.Branch == DefaultLiveBranch && heads.Main != expected.OriginMain {
 		return PushNotAttempted, newError(CodeWorkspaceChanged, ErrWorkspaceChanged, "The live revision changed before the push. Review the new revision.", "")
 	}
-	current, err := c.Snapshot(ctx, dir)
-	if err != nil {
+	if _, err := c.checkWorkspace(ctx, dir, expected, true); err != nil {
 		return PushNotAttempted, err
-	}
-	if err := current.requireWritable(true); err != nil {
-		return PushNotAttempted, err
-	}
-	if current.Origin != expected.Origin || current.Branch != expected.Branch || current.Revision != expected.Revision {
-		return PushNotAttempted, newError(CodeWorkspaceChanged, ErrWorkspaceChanged, "The repository, branch or revision changed before the push.", "")
-	}
-	dest, err := c.PushDestination(ctx, dir)
-	if err != nil {
-		return PushNotAttempted, err
-	}
-	if repository != "" && dest != repository {
-		return PushNotAttempted, workspaceChanged()
 	}
 	refspec := expected.Revision + ":refs/heads/" + expected.Branch
 	spec := execx.Spec{

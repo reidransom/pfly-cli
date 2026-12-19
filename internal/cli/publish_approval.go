@@ -3,8 +3,6 @@ package cli
 import (
 	"context"
 	"errors"
-	"net/url"
-	"regexp"
 	"strings"
 
 	"github.com/reidransom/pfly-cli/internal/auth"
@@ -12,25 +10,40 @@ import (
 	"github.com/reidransom/pfly-cli/internal/gitx"
 )
 
-var dashRepository = regexp.MustCompile(`^/git/[a-z0-9][a-z0-9-]{0,63}\.git$`)
-
 // Use the effective HTTPS URL. The plan's comparison identity has already
 // removed credentials, cleaned paths and stripped the required .git suffix.
 func dashPublishTarget(dest string) (gitx.RepoTarget, error) {
 	origin, err := bootstrap.NormalizeOrigin(dest)
-	if err != nil || !strings.HasPrefix(origin, "https://") || !needsR2wareAuth(gitx.RepoTarget{Kind: gitx.TargetKindHTTPS, Origin: origin}) {
+	if err != nil || !needsR2wareAuth(gitx.RepoTarget{Kind: gitx.TargetKindHTTPS, Origin: origin}) {
 		return gitx.RepoTarget{}, nil
 	}
-	u, err := url.Parse(dest)
-	if err != nil || u.User != nil || strings.ContainsAny(dest, "?#") || !dashRepository.MatchString(u.EscapedPath()) {
+	path, exact := strings.CutPrefix(dest, origin)
+	if !exact || !auth.ValidRepositoryPath(path) {
 		return gitx.RepoTarget{}, NewError(gitx.CodePushDestination, "Ask the developer to configure the website's HTTPS repository URL as /git/<site>.git without credentials.")
 	}
 	return gitx.ParseRepoTarget(dest, "")
 }
 
+// managedTarget requires the literal root assertion to match both effective
+// URLs. An unsupported transport is never a generic fallback for a managed site.
+func managedTarget(dest, repository string) (gitx.RepoTarget, error) {
+	target, err := dashPublishTarget(dest)
+	if err != nil || target.Origin == "" || dest != repository {
+		return gitx.RepoTarget{}, NewError(gitx.CodePushDestination, "Use the HTTPS checkout that matches PFLY_REPOSITORY in the website's root mise.toml.")
+	}
+	return target, nil
+}
+
 func (a *App) approvePublish(ctx context.Context, w *lockedWorkspace, p *publishPlan) (string, error) {
 	if p.dash.Origin == "" {
 		return "", nil
+	}
+	dest, err := w.git.VerifyDestination(ctx, w.root, p.source)
+	if err != nil {
+		return "", err
+	}
+	if _, err := managedTarget(dest, p.dash.Raw); err != nil {
+		return "", err
 	}
 	manager := auth.New(auth.Options{Runner: a.Runner, Printer: a.Printer, GOOS: a.GOOS, Env: w.env})
 	id, err := manager.ApprovePublish(ctx, p.dash.Origin, auth.PublishRequest{

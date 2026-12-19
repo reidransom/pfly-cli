@@ -2,6 +2,7 @@ package gitx
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"net/url"
 	"os"
@@ -21,6 +22,8 @@ type Snapshot struct {
 	UpstreamExists                      bool
 	ComparisonRef                       string
 	Ahead, Behind                       *int
+	// Retain exact identity across Git operations without storing URL credentials.
+	originDigest [sha256.Size]byte
 }
 
 // Snapshot does not fetch, contact origin or refresh the on-disk index.
@@ -77,6 +80,7 @@ func (c *Client) Snapshot(ctx context.Context, dir string) (Snapshot, error) {
 	}
 	if origin != "" {
 		s.Origin = originIdentity(dir, origin)
+		s.originDigest = sha256.Sum256([]byte(origin))
 	}
 
 	refs, err := c.runGit(ctx, dir, "for-each-ref", "--format=%(refname) %(objectname)",

@@ -1,0 +1,65 @@
+package cli
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/reidransom/pfly-cli/internal/gitx"
+)
+
+func TestManagedTarget(t *testing.T) {
+	const path = "/git/site-1.git"
+	for _, origin := range []string{"https://r2ware.dev", "https://dev.team.r2ware.dev", "https://team.r2ware.dev:8443"} {
+		dest := origin + path
+		target, err := managedTarget(dest, dest)
+		if err != nil || target.Origin != origin || target.Slug != "site-1" || target.Raw != dest || target.RepoURL != dest {
+			t.Errorf("unexpected target for %q: %+v %v", dest, target, err)
+		}
+	}
+	for _, dest := range []string{
+		"", "site", "/tmp/site.git", "git@src.r2ware.dev:reid/site.git", "ssh://src.r2ware.dev/git/site.git",
+		"http://r2ware.dev" + path, "HTTPS://r2ware.dev" + path, "https://R2WARE.dev" + path,
+		"https://r2ware.dev.example.org" + path, "https://notr2ware.dev" + path, "https://r2ware.dev." + path,
+		"https://.r2ware.dev" + path, "https://team..r2ware.dev" + path, "https://-team.r2ware.dev" + path,
+		"https://r2ware.dev:" + path, "https://r2ware.dev:443" + path, "https://r2ware.dev:080" + path,
+		"https://r2ware.dev:0" + path, "https://r2ware.dev:65536" + path, "https://r2ware.dev:abc" + path,
+		"https://user:secret@r2ware.dev" + path, "https://@r2ware.dev" + path, " https://r2ware.dev" + path,
+		dashSite + " ", dashSite + "#", dashSite + "?", dashSite + "?secret", dashSite + "/",
+		"https://r2ware.dev/git/site", "https://r2ware.dev/git/-site.git", "https://r2ware.dev/git/Site.git",
+		"https://r2ware.dev/git/" + strings.Repeat("s", 65) + ".git", "https://r2ware.dev/git/%73ite.git",
+		"https://r2ware.dev/foo/../git/site.git", "https://r2ware.dev/git//site.git",
+	} {
+		target, err := managedTarget(dest, dest)
+		if err == nil || target.Origin != "" || strings.Contains(err.Error(), "secret") || !strings.Contains(err.Error(), "HTTPS") {
+			t.Errorf("invalid target %q: %+v %v", dest, target, err)
+		}
+	}
+	for _, assertion := range []string{"", dashSite + "/", "https://r2ware.dev/git/site.git", "https://team.r2ware.dev:8443/git/site.git", "https://team.r2ware.dev/git/other.git"} {
+		if _, err := managedTarget(dashSite, assertion); err == nil {
+			t.Errorf("accepted mismatched assertion %q", assertion)
+		}
+	}
+}
+
+func TestApprovalRequiresUnchangedDestination(t *testing.T) {
+	f, app, w := reviewFixture(t)
+	runner := &approvalRunner{Runner: app.Runner, f: f, mode: "ordinary"}
+	app.Runner = runner
+	f.git("remote", "set-url", "origin", dashSite)
+	s, err := w.git.Snapshot(t.Context(), f.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := managedTarget(dashSite, dashSite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &publishPlan{source: s, destination: dashSite, dash: target}
+	for _, dest := range []string{strings.TrimSuffix(dashSite, ".git"), dashSite + "?secret"} {
+		f.git("remote", "set-url", "origin", dest)
+		if _, err := app.approvePublish(t.Context(), w, p); err == nil || runner.approvals != 0 ||
+			translateError(err, "", "").Code != gitx.CodeWorkspaceChanged || strings.Contains(err.Error(), "secret") {
+			t.Fatalf("approval after destination change: %v", err)
+		}
+	}
+}
