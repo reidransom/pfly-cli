@@ -37,7 +37,28 @@ go install github.com/reidransom/pfly-cli/cmd/pfly@latest
 
 See [docs/usage.md](docs/usage.md) for the full guide (`open`, `preview`, `share`, `sync`, `status`, `publish`, `doctor`, and `--json` usage for AI agents).
 
+If a Dash share or publication loses its final response, run
+`pfly status --upload <uuid>` with the original upload ID. This reads that
+attempt even after pFly restores your working branch. A Git push alone
+doesn't establish that the website changed.
+
 [Install the pFly skill for Claude Code or OpenCode](docs/usage.md#install-the-pfly-skill) to manage your website in conversation.
+
+## Set up a website
+
+Define `preview`, `local-status` and `remote-status` in the repository's
+root `mise.toml`. Choose one [deployment contract](docs/usage.md#developer-setup).
+
+- A generic provider supplies one `deploy` task and its own authentication.
+- A Dash-managed site declares its exact HTTPS repository and supplies
+  `deploy-prepare`, `deploy-build`, `deploy-upload` and `deploy-finalize`.
+  The Git credential helper obtains short-lived hosting access. The build
+  receives the prepared CDN URL without hosting credentials.
+
+Review the project code before running it. Check each site with
+`pfly doctor` and `pfly status` before its first release. See the
+[Takeoff integration](docs/usage.md#takeoff-integration) for a managed example
+and the [readiness checks](docs/usage.md#verify-before-enabling-a-site).
 
 ## Development
 

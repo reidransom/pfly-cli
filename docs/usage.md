@@ -6,7 +6,9 @@ description: Open a website, preview edits locally, share previews, sync with te
 
 ## Open your website
 
-In your projects folder, open the repository URL from your developer.
+Only open websites from developers you trust. Setup and preview run the
+project's code on your computer. In your projects folder, open the
+repository URL from your developer.
 
 ```
 pfly open https://r2ware.dev/git/acme.git
@@ -98,10 +100,15 @@ teammate before sharing again.
 pfly status
 ```
 
-Shows local edits, preview and live URLs, deployed versions, sign-in
-permissions, and how far ahead or behind your working version is (based on the
-last fetched revisions; run `pfly sync` to pull in online changes). Offline,
-pFly shows what it can verify and flags unavailable checks.
+Shows local edits, preview and live URLs, deployment status, last known
+sign-in permissions, and how far ahead or behind your working version is
+based on the last fetched revisions. Run `pfly sync` to pull in online changes.
+
+Status uses installed tools and already trusted configuration. It never
+installs tools, changes trust, starts an interactive login or publishes.
+When offline or signed out of Dash, check the warnings alongside the local
+results. Run `pfly login` separately to sign back in. To check a particular
+Dash deployment, [inspect its upload](#if-publishing-stops-partway).
 
 ## Publish your website
 
@@ -120,7 +127,7 @@ pfly publish -m "Update the homepage headline"
 1. Check the working version, short revision ID, summary, and **Live Website** address. If prompted, run `pfly sync`, review the result, and try again.
 2. At `Publish this revision to the Live Website? [y/N]`, enter **`y`** (pressing Enter cancels while keeping any saved local revision).
 3. On Dash with preview access, approve the update in your browser or via the printed link. With publish access, publishing continues immediately.
-4. **Keep the terminal open** while pFly updates `main`, runs `deploy`, and returns you to your working version.
+4. **Keep the terminal open** while pFly updates `main`, deploys the reviewed revision, and returns you to your working version.
 
 Wait for **“Your Live Website has been published.”** Then check the printed URL.
 
@@ -151,9 +158,30 @@ Complete any Dash browser approval, wait for `"deploy": "succeeded"` and
 
 ### If publishing stops partway
 
-“Saved your changes online” only confirms the Git push. Check `pfly status` and
-the live URL. If deployment failed, repeat `pfly publish` with fresh approval;
-pFly deploys the same revision without another commit or push.
+“Saved your changes online” only confirms the Git push. If a Dash share or
+publication was interrupted, keep the reported `upload_id`. Substitute it
+for the example UUID below, even if pFly has returned to another branch.
+
+```sh
+pfly status --upload 7ce8d243-dbad-4e16-85ba-4c0ff94527f9
+```
+
+This read-only check uses fresh access to that upload. With `--json`, look
+at `outcome`. Only `state: committed` with `result: succeeded` confirms that
+attempt. Ordinary `pfly status` shows current state, which can change with
+later deployments.
+
+If the result is pending or unknown, wait and check again. Dash checks
+interrupted publications independently, even after the terminal closes or
+access expires. For persistent uncertainty, give the operator any reported
+`upload_id`, `operation_id` and `manifest_id`. Avoid repeating the deployment
+while the outcome is unclear.
+
+After a definite failure, fix the problem and explicitly run `pfly share` or
+review a fresh `pfly publish` plan. A one-time Dash approval is spent when
+Dash issues deployment access, even if the reply is lost or the build
+fails. A new attempt needs fresh approval. If `main` already has the
+reviewed revision, pFly can publish without another commit or push.
 
 If deployment succeeded but pFly couldn’t return to your working version, the
 release is already live. Follow the recovery instructions instead of publishing
@@ -231,28 +259,211 @@ update yourself, then keep the session open until the agent reports the result.
 
 ## Developer setup
 
-Commit the website with a root `mise.toml` defining four tasks:
+Commit a regular `mise.toml` file at the repository root. pFly parses the
+TOML directly to discover task names, environment declarations and
+dependencies. Discovery runs no mise commands, templates or scripts.
+Define each task with a `run` command in this file. Inherited tasks, file
+tasks and aliases cannot supply a required task. Choose exactly one of the
+two deployment contracts below.
 
-| Task | Purpose |
-| --- | --- |
-| `preview` | Start Local Preview |
-| `local-status` | Report what’s running locally |
-| `remote-status` | Report remote status, including `main`’s public URL even before the first release |
-| `deploy` | Update the matching Shared Preview or publish `main` to the Live Website. Return `url`, `branch`, and `environment` as JSON. |
+### Shared tasks
 
-pFly passes `PFLY_REVISION`, `PFLY_BRANCH`, and `PFLY_ENVIRONMENT` to `deploy`.
-Live deployments also receive the approved `PFLY_TARGET_URL` and, for a
-one-time Dash approval, `R2WARE_PUBLISH_INTENT`. Send progress and errors to
-stderr. Reserve stdout for the JSON result.
+| Task | What to do | Example stdout |
+| --- | --- | --- |
+| `preview` | Start or reuse Local Preview and wait for it to be reachable | `{"running":true,"url":"http://127.0.0.1:4000/"}` |
+| `local-status` | Check Local Preview without starting it | `{"running":false}` or the running result above |
+| `remote-status` | Read Shared Preview and Live Website status | Return the snapshot below |
 
-Configure the live hosting target for `main`, push to `origin/main`, and verify:
+Before the first release, report the configured `main` URL with `deployed`
+set to `false`. Use `null` for an absent preview.
 
+```json
+{
+  "shared_preview": null,
+  "live_website": {"branch":"main","url":"https://example.org","deployed":false,"state":"ready"}
+}
 ```
+
+When a preview exists, use the same fields for it. Prefer the enabled
+preview matching the attached working branch (`PFLY_BRANCH` when present)
+over the standard `preview`. Status, doctor and publication review use this
+same task. Report unavailable checks with a `warning:` on stderr. Publication
+requires a verified live address distinct from the preview and stops on
+warnings or degraded live status.
+
+Write one JSON object with unique keys to stdout for each task with a
+result. Keep output small (64 KiB per stream), send progress and diagnostics
+to stderr and exit nonzero on failure. Never print credentials.
+
+For both contracts pFly supplies `PFLY_REVISION`, `PFLY_BRANCH` and
+`PFLY_ENVIRONMENT` to deployment tasks. Sharing uses the saved working
+branch and `preview`. Publishing uses `main` and `live` and also supplies
+the approved `PFLY_TARGET_URL`. Keep these variables out of project settings.
+
+### Generic providers
+
+Add one `deploy` task. Omit `PFLY_REPOSITORY` and all four managed phases.
+The task builds and publishes the specified revision using the provider's
+own credentials. It checks the destination before publishing and returns
+the public URL, branch and environment.
+
+```json
+{"url":"https://preview.example.org","branch":"preview","environment":"preview"}
+```
+
+A generic provider needs no Dash account or exchange. pFly provides no
+hosting credentials. The provider can use its usual environment variables.
+
+### Dash-managed sites
+
+Declare `PFLY_REPOSITORY` as a literal string in the root `[env]` table.
+This is the only project-defined `PFLY_*` setting. Use the canonical HTTPS
+URL on `r2ware.dev` or a subdomain, including a non-default port if needed
+and the exact path `/git/<site>.git`. Omit credentials, queries and fragments.
+The Git service address and the reviewed Live Website address serve
+different purposes.
+
+Both effective `origin` URLs must match that declaration byte for byte.
+There must be one fetch URL and one push URL. An SSH checkout or a
+different site can still run Local Preview. For hosting access, open a
+separate matching HTTPS checkout. pFly never rewrites the remote or falls
+back to an ambient API key. It checks the binding before deployment setup,
+saving, pushing and requesting access. Changes to the root file or
+destination invalidate the review.
+
+Use all four phases below and omit `deploy`. After verifying the pushed
+revision, pFly requests **one deploy grant** through `git-credential-r2ware`.
+The earlier of `--timeout` (default ten minutes) and grant expiry limits
+the work. A grant lasts at most 600 seconds and ends by any one-time
+approval deadline. Refreshing a Git session cannot extend it.
+
+| Task | Responsibility | Required stdout |
+| --- | --- | --- |
+| `deploy-prepare` | Validate the exact destination and get the authorized CDN prefix in one request. Only a missing standard `preview` can be created. Enable custom previews first. | `{"cdn_url":"https://cdn.example.org/example/preview/assets-rev/"}` |
+| `deploy-build` | Build once and rewrite assets using `PFLY_CDN_URL`. Keep generated files ignored by Git. | No result required |
+| `deploy-upload` | Compare and transfer the built files without activating them | `{"upload_id":"7ce8d243-dbad-4e16-85ba-4c0ff94527f9"}` |
+| `deploy-finalize` | Publish the confirmed `PFLY_UPLOAD_ID` without scanning or uploading again | Exactly `url`, `branch`, `environment`, `upload_id`, `operation_id` and `manifest_id` |
+
+After the build, pFly checks the attached branch, saved revision, clean tree
+(including untracked files) and effective URLs locally. After upload it
+rechecks these and compares the revision with a fresh remote tip before
+asking the helper to confirm the original grant and upload. A failure stops
+the sequence. The checks cannot detect later edits or prove that arbitrary
+builds are reproducible. Dash verifies the remote tip again before activation.
+
+The transfer keeps the same lowercase UUID v4 (`upload_id`) through
+confirmation, publication and inspection. The publication has a separate
+`operation_id` UUID. The `manifest_id` is the lowercase SHA-256 digest of
+the canonical manifest, which contains the upload ID.
+
+### Credential boundaries
+
+Treat mise, all project scripts and build tools as trusted code running as
+your user. Separate processes limit credential inheritance. They provide
+no sandbox against programs running as the same user.
+
+- Only the Git helper manages Git access and refresh tokens and contacts
+  the Git authentication endpoints. pFly never calls its Git `get` action
+  directly. Only an actual one-time live push carries the approval header.
+  The helper receives the approval ID on stdin for grant issuance.
+- Managed setup, installation and tasks start with an allowlist of system
+  and tool variables. pFly removes inherited `PFLY_*`, Git intent and
+  hosting credentials, including custom API keys. Avoid dotenv imports,
+  secret settings, reserved overrides and shell tracing.
+- Only `remote-status`, `deploy-prepare`, `deploy-upload` and `deploy-finalize`
+  receive `PFLY_API_TOKEN`, `PFLY_API_ORIGIN` and `PFLY_SITE`. Status gets its
+  own read grant lasting up to 30 seconds. Only explicit upload inspection
+  also gives status `PFLY_UPLOAD_ID`. No task receives a Git approval or
+  `grant_id`. Keep credentials out of arguments, logs, notices and saved plans.
+- Keep credentialed tasks independent. They cannot depend on or invoke
+  other mise tasks. Local tasks and the build may use ordinary, statically
+  resolvable root helpers. Never link workflow tasks through dependencies,
+  post-dependencies, aliases or intermediate tasks.
+
+### Takeoff integration
+
+The site chooses the tools and arguments. pFly runs the named tasks and
+doesn't read `project.toml` or invoke Takeoff directly. This root `mise.toml`
+example uses Jigyll and a site-owned `scripts/build` executable that takes
+the CDN prefix and writes the finished website to `_site/`.
+
+```toml
+[tools]
+"github:reidransom/pfly-cli" = "latest"
+"github:reidransom/jigyll" = { version = "latest", matching = "jigyll" }
+"github:reidransom/takeoff" = { version = "latest", matching = "takeoff-v" }
+
+[env]
+PFLY_REPOSITORY = "https://r2ware.dev/git/example.git"
+
+[tasks.preview]
+run = "jigyll up --json"
+
+[tasks.local-status]
+run = "jigyll status --json"
+
+[tasks.remote-status]
+run = 'takeoff site-status --json --api-key-env PFLY_API_TOKEN --url "$PFLY_API_ORIGIN" --expect-site "$PFLY_SITE" ${PFLY_BRANCH:+--branch "$PFLY_BRANCH"} ${PFLY_UPLOAD_ID:+--upload "$PFLY_UPLOAD_ID"}'
+
+[tasks.deploy-prepare]
+run = 'takeoff prepare-deploy --json --api-key-env PFLY_API_TOKEN --url "$PFLY_API_ORIGIN" --expect-site "$PFLY_SITE" --branch "$PFLY_BRANCH"'
+
+[tasks.deploy-build]
+run = './scripts/build "${PFLY_CDN_URL:?}" >&2'
+
+[tasks.deploy-upload]
+run = 'takeoff upload --json --api-key-env PFLY_API_TOKEN --url "$PFLY_API_ORIGIN" --expect-site "$PFLY_SITE" --branch "$PFLY_BRANCH"'
+
+[tasks.deploy-finalize]
+run = 'takeoff finalize --upload "$PFLY_UPLOAD_ID" --json --api-key-env PFLY_API_TOKEN --url "$PFLY_API_ORIGIN" --expect-site "$PFLY_SITE" --branch "$PFLY_BRANCH"'
+```
+
+Configure the matching site in `project.toml` in the tasks' working
+directory. This example puts revisioned assets under `_site/assets-rev/`.
+
+```toml
+[takeoff.default]
+site = "example"
+directory = "./_site"
+cdn_prefixes = ["assets-rev/"]
+```
+
+`--expect-site` checks that site before network access. `--api-key-env`
+passes a variable name. Takeoff reads only the selected token. With an
+upload selector, `remote-status` adds `outcome` with `upload_id`, the
+original `branch`, nullable `operation_id`, `state` and `result`.
+
+Standalone Takeoff also works in an archive or CI job. For an existing
+enabled preview, set `TAKEOFF_API_TOKEN` through a secret store and run
+`takeoff push --branch preview` from the configured project. No pFly,
+helper, Git checkout or task grant is needed. Select `--branch` or set
+`branch` on the target. `takeoff site-status --json` works without a branch.
+For a standalone upload, inspect with `takeoff status --branch preview
+--upload <uuid>` before considering `takeoff recover --branch preview
+--upload <uuid>`. These commands cannot take over a managed deployment.
+
+### Verify before enabling a site
+
+Check each managed site separately. Record compatible versions of Dash and
+its schema, Walgit, `takeoffd`, the Git credential helper, pFly, Takeoff,
+mise and the site's build tools. The hosting components use one website
+protocol version 1 schema. There is no mixed-version fallback or conversion
+of old approvals or uploads.
+
+Verify that no Dash webhook, CI job or other independent deployment runs
+on push. **An enabled or unverified trigger blocks enablement.** A push
+alone must never publish. Local fixture results cannot establish production
+readiness.
+
+With `origin/main` and its live URL configured, sign in for a managed site
+and check the workspace before the first release.
+
+```sh
 pfly doctor
+pfly status
 ```
 
-`pfly doctor` verifies `origin/main`, prepares project tools, starts or reuses
-Local Preview, checks that its URL is reachable, and runs both status tasks.
-It checks that `deploy` exists without running it. Once it passes, give
-the owner the repository URL. On Dash, they can start with preview access and
-create the Shared Preview on first share without an API token.
+Doctor checks the root contract and `origin/main`, prepares tools, starts
+or reuses Local Preview, probes its URL and runs both status tasks. It runs
+no deploy task or phase. Verify that status shows the expected live URL
+even before publication.
