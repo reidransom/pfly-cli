@@ -27,7 +27,7 @@ func deployOptions() DeployOptions {
 }
 
 func TestRunDeployInvocation(t *testing.T) {
-	dir := t.TempDir()
+	dir := genericRoot(t)
 	opts := deployOptions()
 	runner := &fakeRunner{fn: func(ctx context.Context, spec execx.Spec) (execx.Result, error) {
 		end, ok := ctx.Deadline()
@@ -50,7 +50,7 @@ func TestRunDeployInvocation(t *testing.T) {
 	}}
 	client := New(Options{Runner: runner, MisePath: "/bin/mise", Env: []string{"KEEP=yes", "PFLY_BRANCH=other"}})
 	result, err := client.RunDeploy(t.Context(), dir, opts)
-	if err != nil || result != (DeployResult{"https://site.test", "edits", "preview"}) {
+	if err != nil || result != (DeployResult{URL: "https://site.test", Branch: "edits", Environment: "preview"}) {
 		t.Fatalf("result %+v, %v", result, err)
 	}
 	for _, timeout := range []time.Duration{0, -1} {
@@ -80,7 +80,7 @@ func TestRunDeployRejectsUnverifiedResponses(t *testing.T) {
 			runner := &fakeRunner{fn: func(context.Context, execx.Spec) (execx.Result, error) {
 				return execx.Result{Stdout: stdout, StdoutTruncated: name == "truncated"}, nil
 			}}
-			result, err := New(Options{Runner: runner}).RunDeploy(t.Context(), t.TempDir(), deployOptions())
+			result, err := New(Options{Runner: runner}).RunDeploy(t.Context(), genericRoot(t), deployOptions())
 			var e *Error
 			if result.URL != "" || !errors.Is(err, ErrDeployUnverified) || !errors.As(err, &e) ||
 				e.Code != CodeDeployUnverified || strings.Contains(e.Error(), "secret-stdout") {
@@ -107,7 +107,7 @@ func TestRunDeployStreamsRedactedLinesOnceBeforeExit(t *testing.T) {
 				return execx.Result{Stdout: deployJSON, Stderr: "Approve now", ExitCode: 7}, errors.New("exit status 7")
 			}}
 			client := New(Options{Runner: runner, Printer: p, Env: []string{"DASH_API_TOKEN=private-literal"}})
-			result, err := client.RunDeploy(t.Context(), t.TempDir(), deployOptions())
+			result, err := client.RunDeploy(t.Context(), genericRoot(t), deployOptions())
 			var e *Error
 			if result.URL != "" || !errors.Is(err, ErrDeployFailed) || !errors.As(err, &e) || e.Code != CodeDeployFailed {
 				t.Fatalf("result %+v, error %v", result, err)
@@ -128,7 +128,7 @@ func TestRunDeployStreamsRedactedLinesOnceBeforeExit(t *testing.T) {
 }
 
 func TestRunDeployInterrupted(t *testing.T) {
-	root := t.TempDir()
+	root := genericRoot(t)
 	script := filepath.Join(root, "mise")
 	if err := os.WriteFile(script, []byte("#!/bin/sh\nsleep 8 & wait\n"), 0755); err != nil {
 		t.Fatal(err)

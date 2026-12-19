@@ -2,8 +2,8 @@ package misex
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 
@@ -13,6 +13,8 @@ import (
 
 // DefaultDeployTimeout is the default for the share and publish flags.
 const DefaultDeployTimeout = 10 * time.Minute
+
+const deployOutputLimit = 64 << 10
 
 type DeployOptions struct {
 	Revision    string
@@ -26,37 +28,102 @@ type DeployResult struct {
 	URL         string `json:"url"`
 	Branch      string `json:"branch"`
 	Environment string `json:"environment"`
+	UploadID    string `json:"upload_id,omitempty"`
+	OperationID string `json:"operation_id,omitempty"`
+	ManifestID  string `json:"manifest_id,omitempty"`
 }
 
-// RunDeploy runs the prepared root task after the caller verifies the local
-// and remote tips. Only a successful exit with a matching result returns a URL.
+func (opts DeployOptions) valid(root string) bool {
+	return strings.TrimSpace(root) != "" && strings.TrimSpace(opts.Revision) != "" && strings.TrimSpace(opts.Branch) != "" &&
+		(opts.Environment == "preview" || opts.Environment == "live") && (opts.Branch == "main") == (opts.Environment == "live")
+}
+
+func (opts DeployOptions) env() []string {
+	env := []string{"PFLY_REVISION=" + opts.Revision, "PFLY_BRANCH=" + opts.Branch, "PFLY_ENVIRONMENT=" + opts.Environment}
+	if opts.Environment == "live" {
+		env = append(env, "PFLY_TARGET_URL="+opts.TargetURL)
+	}
+	return env
+}
+
+// RunDeploy runs the generic provider's single task. Never accept managed
+// transfer identifiers from a generic provider.
 func (c *Client) RunDeploy(ctx context.Context, repoRoot string, opts DeployOptions) (DeployResult, error) {
 	if opts.Timeout <= 0 {
 		return DeployResult{}, newError(CodeDeployFailed, ErrDeployFailed, "Deployment timeout must be positive.", "")
 	}
-	if strings.TrimSpace(repoRoot) == "" || strings.TrimSpace(opts.Revision) == "" || strings.TrimSpace(opts.Branch) == "" ||
-		(opts.Environment != "preview" && opts.Environment != "live") || (opts.Branch == "main") != (opts.Environment == "live") {
+	if !opts.valid(repoRoot) {
 		return DeployResult{}, newError(CodeDeployFailed, ErrDeployFailed, "Invalid deployment target or revision.", "")
 	}
 
-	runCtx, cancel := withOptionalTimeout(ctx, opts.Timeout)
-	defer cancel()
-	spec, err := c.workspaceSpec(repoRoot, "run", "--quiet", "--output", "interleave", TaskDeploy)
+	secrets := c.taskSecrets("", nil)
+	res, err := c.runDeployTask(ctx, repoRoot, TaskDeploy, opts.Timeout, opts.env(), secrets)
 	if err != nil {
-		return DeployResult{}, wrapError(CodeDeployFailed, ErrDeployFailed, err, "Could not start the deployment task.", err.Error())
+		return DeployResult{}, err
 	}
-	spec.ExtraEnv = []string{"PFLY_REVISION=" + opts.Revision, "PFLY_BRANCH=" + opts.Branch, "PFLY_ENVIRONMENT=" + opts.Environment}
-	spec.CaptureLimit = 64 << 10
-	if opts.Environment == "live" {
-		spec.ExtraEnv = append(spec.ExtraEnv, "PFLY_TARGET_URL="+opts.TargetURL)
+	// Generic providers may include additional metadata. Decode the exact
+	// contract fields only, without accepting case-insensitive aliases.
+	var fields map[string]json.RawMessage
+	var result DeployResult
+	if decodeStrictJSONObject(res.Stdout, &fields) != nil ||
+		json.Unmarshal(fields["branch"], &result.Branch) != nil ||
+		json.Unmarshal(fields["environment"], &result.Environment) != nil ||
+		json.Unmarshal(fields["url"], &result.URL) != nil {
+		return DeployResult{}, newError(CodeDeployUnverified, ErrDeployUnverified,
+			"The deployment task did not return one JSON object.", "")
 	}
-	token, _ := execx.EnvValue(c.env, "DASH_API_TOKEN")
+	if result.Branch != opts.Branch || result.Environment != opts.Environment {
+		return DeployResult{}, newError(CodeDeployUnverified, ErrDeployUnverified,
+			"The deployment response did not match the expected branch and environment.", "")
+	}
+	u, err := ValidateHTTPURL(result.URL)
+	if err != nil || u.User != nil || output.RedactWithSecrets(result.URL, secrets...) != result.URL {
+		return DeployResult{}, newError(CodeDeployUnverified, ErrDeployUnverified,
+			"The deployment task did not return a valid public website URL.", "")
+	}
+	return result, nil
+}
+
+// Redact both ambient credentials and grant material, including values
+// deliberately withheld from this process.
+func (c *Client) taskSecrets(token string, extra []string) []string {
+	secrets := append([]string{token}, extra...)
+	for _, entry := range c.env {
+		name, value, _ := strings.Cut(entry, "=")
+		if value != "" && (name == "PFLY_GRANT_ID" || name == "R2WARE_PUBLISH_INTENT" || secretName.MatchString(name)) {
+			secrets = append(secrets, value)
+		}
+	}
+	return secrets
+}
+
+// Return bounded output even on interruption so the caller can recover
+// identifiers. Never copy task stdout or opaque runner errors to diagnostics.
+func (c *Client) runDeployTask(ctx context.Context, root, task string, timeout time.Duration, env, secrets []string) (execx.Result, error) {
+	runCtx, cancel := withOptionalTimeout(ctx, timeout)
+	defer cancel()
+	if cause := runCtx.Err(); cause != nil {
+		return execx.Result{}, interruptedDeploy(cause, "")
+	}
+	spec, err := c.workspaceSpec(root, "run", "--quiet", "--output", "interleave", task)
+	if err != nil {
+		return execx.Result{}, newError(CodeDeployFailed, ErrDeployFailed,
+			"Could not start the deployment task.", output.RedactWithSecrets(err.Error(), secrets...))
+	}
+	spec.ExtraEnv = env
+	spec.CaptureLimit = deployOutputLimit
 	var notices *output.NoticeWriter
 	if c.printer != nil {
-		notices = output.NewNoticeWriter(c.printer, token)
+		notices = output.NewNoticeWriter(c.printer, secrets...)
 		spec.StderrWriter = notices
 	}
 	res, err := c.runner.Run(runCtx, spec)
+	if len(res.Stdout) > deployOutputLimit {
+		res.Stdout, res.StdoutTruncated = res.Stdout[:deployOutputLimit], true
+	}
+	if len(res.Stderr) > deployOutputLimit {
+		res.Stderr, res.StderrTruncated = res.Stderr[:deployOutputLimit], true
+	}
 	if notices != nil {
 		if !notices.WroteAny() && !res.StderrTruncated {
 			// Some runners return diagnostics without streaming them.
@@ -65,40 +132,30 @@ func (c *Client) RunDeploy(ctx context.Context, repoRoot string, opts DeployOpti
 		notices.Flush()
 	}
 
-	// Never echo task stdout (including invalid responses), partial secrets,
-	// or diagnostics already shown on stderr.
+	// Never echo partial secrets or diagnostics already shown on stderr.
 	detail := ""
 	if notices == nil && !res.StderrTruncated {
-		detail = output.RedactWithSecrets(res.Stderr, token)
+		detail = output.RedactWithSecrets(res.Stderr, secrets...)
 	}
 	if cause := runCtx.Err(); cause != nil {
-		msg := "Deployment was interrupted. Check website status before retrying."
-		if errors.Is(cause, context.DeadlineExceeded) {
-			msg = fmt.Sprintf("Deployment timed out after %s. Check website status before retrying.", opts.Timeout)
-		}
-		return DeployResult{}, newError(CodeDeployUnverified, errors.Join(ErrDeployUnverified, cause), msg, detail)
+		return res, interruptedDeploy(cause, detail)
 	}
-	if res.ExitCode > 0 {
-		return DeployResult{}, newError(CodeDeployFailed, ErrDeployFailed, "The deployment task failed.", detail)
+	// A failed finalize may already have selected a release. Only a complete
+	// success response can establish its outcome.
+	if res.ExitCode > 0 && task != TaskDeployFinalize {
+		return res, newError(CodeDeployFailed, ErrDeployFailed, "The deployment task failed.", detail)
 	}
-	if err != nil || res.ExitCode < 0 || res.StdoutTruncated {
-		return DeployResult{}, newError(CodeDeployUnverified, ErrDeployUnverified,
+	if err != nil || res.ExitCode != 0 || (res.StdoutTruncated && task != TaskDeployBuild) {
+		return res, newError(CodeDeployUnverified, ErrDeployUnverified,
 			"The deployment response was incomplete. Check website status before retrying.", detail)
 	}
+	return res, nil
+}
 
-	var result DeployResult
-	if err := decodeStrictJSONObject(res.Stdout, &result); err != nil {
-		return DeployResult{}, newError(CodeDeployUnverified, ErrDeployUnverified,
-			"The deployment task did not return one JSON object.", detail)
+func interruptedDeploy(cause error, detail string) error {
+	msg := "Deployment was interrupted. Check website status before retrying."
+	if errors.Is(cause, context.DeadlineExceeded) {
+		msg = "Deployment timed out. Check website status before retrying."
 	}
-	if result.Branch != opts.Branch || result.Environment != opts.Environment {
-		return DeployResult{}, newError(CodeDeployUnverified, ErrDeployUnverified,
-			"The deployment response did not match the expected branch and environment.", detail)
-	}
-	u, err := ValidateHTTPURL(result.URL)
-	if err != nil || u.User != nil || output.RedactWithSecrets(result.URL, token) != result.URL {
-		return DeployResult{}, newError(CodeDeployUnverified, ErrDeployUnverified,
-			"The deployment task did not return a valid public website URL.", detail)
-	}
-	return result, nil
+	return newError(CodeDeployUnverified, errors.Join(ErrDeployUnverified, cause), msg, detail)
 }
