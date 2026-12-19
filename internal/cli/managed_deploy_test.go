@@ -42,6 +42,7 @@ test -z "$PFLY_API_TOKEN" && test "$PFLY_CDN_URL" = "https://cdn.example.org/tes
 [tasks.deploy-upload]
 run = '''
 test -n "$PFLY_API_TOKEN" || exit 1
+echo 'upload_id: `+managedUpload+`; operation_id: `+managedOperation+`; manifest_id: `+strings.Repeat("a", 64)+`' >&2
 echo '{"upload_id":"`+managedUpload+`"}'
 '''
 [tasks.deploy-finalize]
@@ -141,7 +142,7 @@ func TestManagedShare(t *testing.T) {
 			if tc.n >= 3 && (result.UploadID != managedUpload || code != 0 && !strings.Contains(result.Recovery, "pfly status --upload "+managedUpload)) {
 				t.Fatal(out)
 			}
-			if tc.n == 4 && result.OperationID != managedOperation {
+			if tc.n >= 3 && (result.OperationID != managedOperation || result.ManifestID != strings.Repeat("a", 64)) {
 				t.Fatal(out)
 			}
 		})

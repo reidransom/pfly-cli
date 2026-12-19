@@ -70,7 +70,9 @@ func (c *Client) RunUpload(ctx context.Context, root string, opts ManagedOptions
 	res, err := c.runPhase(ctx, root, TaskDeployUpload, opts, secrets)
 	fields, ok := phaseFields(res.Stdout, secrets)
 	if err == nil && ok && len(fields) == 1 && ValidUploadID(fields["upload_id"]) {
-		return DeployResult{UploadID: fields["upload_id"]}, nil
+		// Only stdout can select an upload for confirmation. Keep additional
+		// diagnostic IDs for inspection if a later check or response fails.
+		return recoveryIDs(fields["upload_id"], fields, res.Stderr, secrets), nil
 	}
 	if err == nil {
 		err = invalidPhaseResponse(TaskDeployUpload)

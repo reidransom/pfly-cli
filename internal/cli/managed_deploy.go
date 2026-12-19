@@ -90,6 +90,10 @@ func (w *lockedWorkspace) deploy(ctx context.Context, expected gitx.Snapshot, in
 	final, err := w.mise.RunFinalize(ctx, w.root, phase)
 	// Even a lost finalize response has a known, already confirmed upload.
 	final.UploadID = phase.UploadID
+	if err != nil {
+		final.OperationID = firstNonEmpty(result.OperationID, final.OperationID)
+		final.ManifestID = firstNonEmpty(result.ManifestID, final.ManifestID)
+	}
 	return final, err
 }
 
