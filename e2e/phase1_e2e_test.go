@@ -261,9 +261,11 @@ func mockCredentialHelperScript(traceFile, whoamiName, whoamiEmail, whoamiScope,
 set -eu
 echo "helper $*" >> %q
 case "${1:-}" in
-  get)
-    cat >/dev/null
-    printf 'protocol=https\nhost=r2ware.dev\nusername=git\npassword=%s\n\n'
+  sign-in)
+    [ "$*" = "sign-in --json https://r2ware.dev" ]
+    if read -r input; then exit 1; fi
+    echo "%s" >&2
+    echo '{"signed_in":true}'
     ;;
   whoami)
     printf '{"origin":"https://r2ware.dev","name":%q,"email":%q,"scope":%q}\n'
@@ -452,9 +454,12 @@ func TestE2E_CleanEnvironmentBootstrap(t *testing.T) {
 		t.Fatalf("read traceFile: %v", err)
 	}
 	trace := string(traceBytes)
+	if strings.Contains(trace, "helper get") {
+		t.Fatal("login requested a Git credential")
+	}
 	for _, wantCall := range []string{
 		"mise use -g github:reidransom/git-credential-r2ware",
-		"helper get",
+		"helper sign-in --json https://r2ware.dev",
 		"helper whoami --json https://r2ware.dev",
 	} {
 		if !strings.Contains(trace, wantCall) {
@@ -1133,14 +1138,18 @@ func TestE2E_OutputAndRedactionAudit(t *testing.T) {
 	helperScript := fmt.Sprintf(`#!/bin/sh
 set -eu
 case "${1:-}" in
-  get)
-    cat >/dev/null
+  sign-in)
+    [ "$*" = "sign-in --json https://r2ware.dev" ]
+    if read -r input; then exit 1; fi
     if [ "${E2E_AUTH_MODE:-ok}" = "fail" ]; then
       echo "auth failed: Authorization: Bearer %s password=%s token=%s DASH_API_TOKEN=%s" >&2
       exit 1
     fi
     echo "notice: Authorization: Bearer %s token=%s DASH_API_TOKEN=%s" >&2
-    printf 'protocol=https\nhost=r2ware.dev\nusername=git\npassword=%s\n\n'
+    echo "Approve this Git sign-in in your browser using code: ABCD-EFGH" >&2
+    echo "https://r2ware.dev/auth/git/approve#ABCD-EFGH" >&2
+    echo "%s" >&2
+    echo '{"signed_in":true}'
     ;;
   whoami)
     printf '{"origin":"https://r2ware.dev","name":"Linus Dev","email":"linus@example.com","scope":"preview"}\n'
@@ -1180,8 +1189,8 @@ esac
 		assertNoRoutineJargon(t, "login default stdout", outH)
 		assertNoSecrets(t, "login default stdout", outH, allSecrets...)
 		assertNoSecrets(t, "login default stderr", errH, allSecrets...)
-		if !strings.Contains(errH, "[REDACTED]") {
-			t.Errorf("expected redacted notice on stderr, got:\n%s", errH)
+		if errH != "Approve this Git sign-in in your browser using code: ABCD-EFGH\nhttps://r2ware.dev/auth/git/approve#ABCD-EFGH\n" {
+			t.Errorf("expected only the sign-in instructions on stderr, got:\n%s", errH)
 		}
 
 		outJV, errJV, codeJV := runPfly(t, baseEnv, homeDir, "login", "--origin", "https://r2ware.dev", "--headless", "--json", "--verbose")
@@ -1225,7 +1234,7 @@ esac
 		outV, errV, codeV := runPfly(t, failEnv, homeDir, "login", "--origin", "https://r2ware.dev", "--headless", "--verbose")
 		assertNoSecrets(t, "login fail verbose", outV+errV, allSecrets...)
 		if codeV != codeH || outV != "" || !strings.Contains(errV, errH) || !strings.Contains(errV, "[verbose]") ||
-			strings.Count(errV, "auth failed:") != 1 {
+			strings.Contains(errV, "auth failed:") {
 			t.Errorf("unexpected verbose login failure: exit %d stdout=%q stderr=%q", codeV, outV, errV)
 		}
 
@@ -1248,8 +1257,8 @@ esac
 		if envErr.OK || envErr.Command != "login" || envErr.Error.Code != "login_failed" {
 			t.Errorf("unexpected login failure JSON envelope: %+v", envErr)
 		}
-		if !strings.Contains(envErr.Error.Details, "[REDACTED]") {
-			t.Errorf("expected [REDACTED] in JSON error details, got: %q", envErr.Error.Details)
+		if envErr.Error.Details != "could not sign in to https://r2ware.dev" {
+			t.Errorf("unexpected login error details: %q", envErr.Error.Details)
 		}
 		assertNoSecrets(t, "login fail --json stdout", outJ, allSecrets...)
 		assertNoSecrets(t, "login fail --json --verbose stderr", errJ, allSecrets...)
@@ -1272,11 +1281,11 @@ esac
 				r.check(t, result{"ok": false, "command": "logout"})
 				failure := r.section(t, "error")
 				failure.check(t, result{"code": "logout_failed"})
-				if !strings.Contains(failure["details"].(string), "password=[REDACTED]") {
-					t.Fatalf("missing sign-out diagnostic: %v", failure)
+				if failure["details"] != "could not sign out of https://r2ware.dev" {
+					t.Fatalf("unexpected sign-out diagnostic: %v", failure)
 				}
 			} else if out != "" || !strings.Contains(diag, "Could not sign out of your account. Check your connection") ||
-				strings.Contains(diag, "sign-out failed: password=[REDACTED]") != verbose {
+				strings.Contains(diag, "sign-out failed:") {
 				t.Fatalf("logout %v: stdout=%q stderr=%q", flags, out, diag)
 			}
 		}

@@ -43,7 +43,7 @@ func (f *cliFakeRunner) Run(_ context.Context, spec execx.Spec) (execx.Result, e
 }
 
 func TestLoginAndLogoutCLIFlagsAndEndToEnd(t *testing.T) {
-	const secretPassword = "r2g_cli_test_secret_password_777"
+	const privateDiagnostic = "cli-private-diagnostic"
 
 	newTestApp := func(t *testing.T, scope string, withWhoami bool) (*App, *bytes.Buffer, *bytes.Buffer, string, *int) {
 		t.Helper()
@@ -99,18 +99,13 @@ func TestLoginAndLogoutCLIFlagsAndEndToEnd(t *testing.T) {
 						return execx.Result{}, nil
 					}
 
-				case spec.Name == helperPath && slices.Equal(spec.Args, []string{"get"}):
+				case spec.Name == helperPath && slices.Equal(spec.Args, []string{"sign-in", "--json", auth.DefaultOrigin}):
 					if spec.Stdin != nil {
-						_, _ = io.ReadAll(spec.Stdin)
+						t.Fatal("unexpected sign-in input")
 					}
-					msg := "Visit https://r2ware.dev/approve and enter code PLAY-2026\n"
-					if spec.StderrWriter != nil {
-						_, _ = io.WriteString(spec.StderrWriter, msg)
-					}
-					return execx.Result{
-						Stdout: fmt.Sprintf("protocol=https\nhost=r2ware.dev\nusername=x-access-token\npassword=%s\n\n", secretPassword),
-						Stderr: msg,
-					}, nil
+					msg := privateDiagnostic + "\nApprove this Git sign-in in your browser using code: PLAY-2326\nhttps://r2ware.dev/auth/git/approve#PLAY-2326\n"
+					_, _ = io.WriteString(spec.StderrWriter, msg)
+					return execx.Result{Stdout: `{"signed_in":true}` + "\n", Stderr: msg}, nil
 
 				case spec.Name == helperPath && len(spec.Args) == 3 && spec.Args[0] == "whoami" && spec.Args[1] == "--json":
 					if !withWhoami {
@@ -149,7 +144,7 @@ func TestLoginAndLogoutCLIFlagsAndEndToEnd(t *testing.T) {
 		return app, &stdout, &stderr, authFile, &signOutCount
 	}
 
-	t.Run("login human mode prints PRD terminology and surfaces stderr prompt without leaking password", func(t *testing.T) {
+	t.Run("login human mode prints PRD terminology and surfaces stderr prompt without leaking helper diagnostics", func(t *testing.T) {
 		app, stdout, stderr, authFile, _ := newTestApp(t, auth.ScopePreview, true)
 		root := NewRootCommand(app)
 
@@ -169,7 +164,7 @@ func TestLoginAndLogoutCLIFlagsAndEndToEnd(t *testing.T) {
 		if !strings.Contains(stdout.String(), "Shared Preview") {
 			t.Errorf("stdout missing PRD scope phrasing: %q", stdout.String())
 		}
-		if !strings.Contains(stderr.String(), "PLAY-2026") {
+		if !strings.Contains(stderr.String(), "PLAY-2326") {
 			t.Errorf("stderr missing approval code: %q", stderr.String())
 		}
 
@@ -182,8 +177,8 @@ func TestLoginAndLogoutCLIFlagsAndEndToEnd(t *testing.T) {
 			"stderr":    stderr.String(),
 			"auth.json": string(rawAuth),
 		} {
-			if strings.Contains(text, secretPassword) {
-				t.Errorf("%s leaked secret password", label)
+			if strings.Contains(text, privateDiagnostic) {
+				t.Errorf("%s leaked helper diagnostic", label)
 			}
 		}
 	})
@@ -221,6 +216,9 @@ func TestLoginAndLogoutCLIFlagsAndEndToEnd(t *testing.T) {
 		if payload["scope"] != "publish" || payload["headless"] != true {
 			t.Errorf("scope/headless = (%v, %v)", payload["scope"], payload["headless"])
 		}
+		if !strings.Contains(stderr.String(), "https://r2ware.dev/auth/git/approve#PLAY-2326") {
+			t.Errorf("missing headless instructions: %q", stderr.String())
+		}
 		if !strings.Contains(stderr.String(), "[verbose]") {
 			t.Errorf("expected verbose diagnostics on stderr, got %q", stderr.String())
 		}
@@ -234,8 +232,8 @@ func TestLoginAndLogoutCLIFlagsAndEndToEnd(t *testing.T) {
 			"stderr":    stderr.String(),
 			"auth.json": string(rawAuth),
 		} {
-			if strings.Contains(text, secretPassword) {
-				t.Errorf("%s leaked secret password", label)
+			if strings.Contains(text, privateDiagnostic) {
+				t.Errorf("%s leaked helper diagnostic", label)
 			}
 		}
 	})

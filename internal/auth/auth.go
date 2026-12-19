@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
@@ -177,7 +178,7 @@ func ShouldDisableBrowser(goos string, env []string, headlessFlag, noBrowserFlag
 // fetches identity and session scope, configures global Git authorship safely, and persists
 // non-secret account metadata to auth.json.
 func (m *Manager) Login(ctx context.Context, opts LoginOptions) (LoginResult, error) {
-	origin, scheme, host, err := ParseOriginParts(opts.Origin)
+	origin, err := NormalizeOrigin(opts.Origin)
 	if err != nil {
 		return LoginResult{}, err
 	}
@@ -209,9 +210,9 @@ func (m *Manager) Login(ctx context.Context, opts LoginOptions) (LoginResult, er
 
 	effEnv := m.effectiveEnv()
 	noBrowser := ShouldDisableBrowser(m.goos, effEnv, opts.Headless, opts.NoBrowser)
-	m.verbosef("invoking %s get for %s (headless=%v)", helperPath, origin, noBrowser)
+	m.verbosef("invoking %s sign-in for %s (headless=%v)", helperPath, origin, noBrowser)
 
-	if err := m.runCredentialGet(ctx, helperPath, scheme, host, effEnv, noBrowser); err != nil {
+	if err := m.runSignIn(ctx, helperPath, origin, effEnv, noBrowser); err != nil {
 		return LoginResult{}, err
 	}
 
@@ -306,20 +307,16 @@ func (m *Manager) Logout(ctx context.Context, rawOrigin string) (LogoutResult, e
 	if helperPath, err := m.lookPath(credentialHelperBinary, effEnv); err == nil && helperPath != "" {
 		m.verbosef("invoking %s sign-out %s", helperPath, origin)
 		res, runErr := m.runner.Run(ctx, execx.Spec{
-			Name: helperPath,
-			Args: []string{"sign-out", origin},
-			Env:  effEnv,
+			Name:         helperPath,
+			Args:         []string{"sign-out", origin},
+			Env:          effEnv,
+			CaptureLimit: 4096,
 		})
-		if runErr != nil {
-			detail := strings.TrimSpace(res.Stderr)
-			if detail == "" {
-				detail = strings.TrimSpace(res.Stdout)
-			}
-			detail = output.Redact(detail)
-			if detail != "" {
-				return LogoutResult{}, fmt.Errorf("sign out of %s: %s: %w", origin, detail, runErr)
-			}
-			return LogoutResult{}, fmt.Errorf("sign out of %s: %w", origin, runErr)
+		if ctx.Err() != nil {
+			return LogoutResult{}, ctx.Err()
+		}
+		if runErr != nil || res.ExitCode != 0 {
+			return LogoutResult{}, fmt.Errorf("could not sign out of %s", origin)
 		}
 		helperInvoked = true
 	} else {
@@ -344,52 +341,72 @@ func (m *Manager) Logout(ctx context.Context, rawOrigin string) (LogoutResult, e
 	}, nil
 }
 
-func (m *Manager) runCredentialGet(ctx context.Context, helperPath, scheme, host string, effEnv []string, noBrowser bool) error {
-	stdinPayload := fmt.Sprintf("protocol=%s\nhost=%s\n\n", scheme, host)
-
-	runEnv := effEnv
+func (m *Manager) runSignIn(ctx context.Context, helperPath, origin string, env []string, noBrowser bool) error {
 	if noBrowser {
-		runEnv = execx.MergeEnv(effEnv, envNoBrowser+"=1")
+		env = execx.MergeEnv(env, envNoBrowser+"=1")
 	}
 
-	var noticeWriter *output.NoticeWriter
-	spec := execx.Spec{
-		Name:  helperPath,
-		Args:  []string{"get"},
-		Env:   runEnv,
-		Stdin: strings.NewReader(stdinPayload),
+	// Unknown helper commands can exit successfully with no output. Require
+	// the exact non-secret receipt before querying identity or saving state.
+	const receipt = `{"signed_in":true}` + "\n"
+	res, err := m.runner.Run(ctx, execx.Spec{
+		Name:         helperPath,
+		Args:         []string{"sign-in", "--json", origin},
+		Env:          env,
+		StderrWriter: &signInNotice{printer: m.printer, prefix: origin + "/auth/git/approve#"},
+		CaptureLimit: len(receipt),
+	})
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
-	if m.printer != nil {
-		noticeWriter = output.NewNoticeWriter(m.printer)
-		spec.StderrWriter = noticeWriter
+	if err != nil || res.ExitCode != 0 {
+		return fmt.Errorf("could not sign in to %s", origin)
 	}
-
-	res, err := m.runner.Run(ctx, spec)
-	// Discard stdout immediately so returned password= values are never logged, returned, or retained.
-	res.Stdout = ""
-
-	if noticeWriter != nil {
-		noticeWriter.Flush()
-		// Fallback for stub runners that populate Result.Stderr without streaming to Spec.StderrWriter.
-		if err == nil && !noticeWriter.WroteAny() && strings.TrimSpace(res.Stderr) != "" {
-			for _, line := range splitLines(res.Stderr) {
-				m.printer.Notice(line)
-			}
-		}
+	if res.StdoutTruncated || res.Stdout != receipt {
+		return errors.New("missing or invalid sign-in confirmation from git-credential-r2ware")
 	}
-
-	if err != nil {
-		// Preserve the structured error detail for agents without replaying
-		// stderr that a human has already seen while waiting for sign-in.
-		if noticeWriter == nil || !noticeWriter.WroteAny() || m.printer.IsJSON() {
-			if detail := output.Redact(strings.TrimSpace(res.Stderr)); detail != "" {
-				return fmt.Errorf("authenticate with %s://%s: %s: %w", scheme, host, detail, err)
-			}
-		}
-		return fmt.Errorf("authenticate with %s://%s: %w", scheme, host, err)
-	}
-
 	return nil
+}
+
+const signInPrompt = "Approve this Git sign-in in your browser using code: "
+
+// Match the alphabet and grouping used by Dash when creating a challenge.
+var signInCode = regexp.MustCompile(`^[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}$`)
+
+// Show one complete Dash device prompt while the helper waits. The two
+// lines must agree on the code and the link must match the requested origin.
+type signInNotice struct {
+	printer *output.Printer
+	prefix  string
+	line    []byte
+	code    string
+	shown   bool
+}
+
+func (w *signInNotice) Write(p []byte) (int, error) {
+	for _, b := range p {
+		if w.shown || w.printer == nil {
+			break
+		}
+		if b != '\n' {
+			// Keep one byte beyond the longest valid line to reject suffixes.
+			if len(w.line) <= max(len(signInPrompt), len(w.prefix))+9 {
+				w.line = append(w.line, b)
+			}
+			continue
+		}
+		line := string(w.line)
+		w.line = w.line[:0]
+		if w.code != "" && line == w.prefix+w.code {
+			w.printer.Notice(signInPrompt + w.code + "\n" + w.prefix + w.code)
+			w.shown = true
+		}
+		w.code = ""
+		if code, ok := strings.CutPrefix(line, signInPrompt); ok && signInCode.MatchString(code) {
+			w.code = code
+		}
+	}
+	return len(p), nil
 }
 
 type whoamiPayload struct {
@@ -401,32 +418,22 @@ type whoamiPayload struct {
 
 func (m *Manager) queryWhoami(ctx context.Context, helperPath, origin string, effEnv []string) (whoamiPayload, bool) {
 	res, err := m.runner.Run(ctx, execx.Spec{
-		Name: helperPath,
-		Args: []string{"whoami", "--json", origin},
-		Env:  effEnv,
+		Name:         helperPath,
+		Args:         []string{"whoami", "--json", origin},
+		Env:          effEnv,
+		CaptureLimit: 64 << 10,
 	})
-	if err != nil {
-		detail := output.Redact(strings.TrimSpace(res.Stderr))
-		if detail == "" {
-			detail = output.Redact(strings.TrimSpace(res.Stdout))
-		}
-		m.verbosef("%s whoami not supported or failed (%v: %s); falling back to local identity", credentialHelperBinary, err, detail)
-		return whoamiPayload{}, false
-	}
-
-	trimmed := strings.TrimSpace(res.Stdout)
-	if trimmed == "" || !strings.HasPrefix(trimmed, "{") || !strings.HasSuffix(trimmed, "}") {
-		m.verbosef("%s whoami returned non-JSON output; falling back to local identity", credentialHelperBinary)
+	if err != nil || res.ExitCode != 0 || res.StdoutTruncated {
+		m.verbosef("%s whoami failed, using local identity", credentialHelperBinary)
 		return whoamiPayload{}, false
 	}
 
 	var payload whoamiPayload
-	if err := json.Unmarshal([]byte(trimmed), &payload); err != nil {
-		m.verbosef("%s whoami returned invalid JSON (%v); falling back to local identity", credentialHelperBinary, err)
+	if err := json.Unmarshal([]byte(res.Stdout), &payload); err != nil || payload.Origin != origin {
+		m.verbosef("%s whoami returned an invalid identity, using local identity", credentialHelperBinary)
 		return whoamiPayload{}, false
 	}
 
-	payload.Origin = strings.TrimSpace(payload.Origin)
 	payload.Name = strings.TrimSpace(payload.Name)
 	payload.Email = strings.TrimSpace(payload.Email)
 	payload.Scope = normalizeScope(payload.Scope)
@@ -515,13 +522,4 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
-}
-
-func splitLines(s string) []string {
-	s = strings.ReplaceAll(s, "\r\n", "\n")
-	s = strings.TrimSuffix(s, "\n")
-	if s == "" {
-		return nil
-	}
-	return strings.Split(s, "\n")
 }

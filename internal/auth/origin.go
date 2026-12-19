@@ -46,19 +46,6 @@ func NormalizeOrigin(raw string) (string, error) {
 	return norm, nil
 }
 
-// ParseOriginParts normalizes raw and returns its scheme and host[:port] for Git credential input.
-func ParseOriginParts(raw string) (origin, scheme, host string, err error) {
-	origin, err = NormalizeOrigin(raw)
-	if err != nil {
-		return "", "", "", err
-	}
-	u, err := url.Parse(origin)
-	if err != nil {
-		return "", "", "", fmt.Errorf("%w: %v", ErrInvalidOrigin, err)
-	}
-	return origin, u.Scheme, u.Host, nil
-}
-
 func isLoopbackHost(host string) bool {
 	h := strings.ToLower(strings.TrimSpace(host))
 	if h == "localhost" {

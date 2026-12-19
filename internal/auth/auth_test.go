@@ -180,68 +180,64 @@ func TestShouldDisableBrowser(t *testing.T) {
 	}
 }
 
+const signedInResponse = `{"signed_in":true}` + "\n"
+
 func TestLoginBrowserAndHeadlessFlowsAndSecretRedaction(t *testing.T) {
 	const (
 		r2TokenSecret = "r2g_super_secret_access_token_12345"
 		opaqueSecret  = "opaque-non-prefixed-password-998877"
-		approvalLine1 = "Open https://r2ware.dev/auth/git/approve"
-		approvalLine2 = "Enter code: ABCD-EFGH"
+		approvalLine  = "Approve this Git sign-in in your browser using code: ABCD-EFGH"
 	)
 
 	tests := []struct {
-		name           string
-		goos           string
-		env            []string
-		opts           LoginOptions
-		returnedSecret string
-		wantOrigin     string
-		wantStdin      string
-		wantHeadless   bool
-		wantScope      string
+		name         string
+		goos         string
+		env          []string
+		opts         LoginOptions
+		helperSecret string
+		wantOrigin   string
+		wantHeadless bool
+		wantScope    string
 	}{
 		{
-			name:           "browser mode on desktop linux omits R2WARE_GIT_NO_BROWSER",
-			goos:           "linux",
-			env:            []string{"DISPLAY=:0", "PATH=/usr/bin"},
-			opts:           LoginOptions{Origin: ""},
-			returnedSecret: r2TokenSecret,
-			wantOrigin:     "https://r2ware.dev",
-			wantStdin:      "protocol=https\nhost=r2ware.dev\n\n",
-			wantHeadless:   false,
-			wantScope:      ScopePreview,
+			name:         "browser mode on desktop linux omits R2WARE_GIT_NO_BROWSER",
+			goos:         "linux",
+			env:          []string{"DISPLAY=:0", "PATH=/usr/bin"},
+			opts:         LoginOptions{Origin: ""},
+			helperSecret: r2TokenSecret,
+			wantOrigin:   "https://r2ware.dev",
+			wantHeadless: false,
+			wantScope:    ScopePreview,
 		},
 		{
-			name:           "headless flag sets R2WARE_GIT_NO_BROWSER=1 and discards opaque password",
-			goos:           "darwin",
-			env:            []string{"PATH=/usr/bin"},
-			opts:           LoginOptions{Origin: "https://r2ware.dev/git/expfly.git", Headless: true},
-			returnedSecret: opaqueSecret,
-			wantOrigin:     "https://r2ware.dev",
-			wantStdin:      "protocol=https\nhost=r2ware.dev\n\n",
-			wantHeadless:   true,
-			wantScope:      ScopePublish,
+			name:         "headless flag sets R2WARE_GIT_NO_BROWSER=1 and suppresses opaque diagnostics",
+			goos:         "darwin",
+			env:          []string{"PATH=/usr/bin"},
+			opts:         LoginOptions{Origin: "https://r2ware.dev/git/expfly.git", Headless: true},
+			helperSecret: opaqueSecret,
+			wantOrigin:   "https://r2ware.dev",
+			wantHeadless: true,
+			wantScope:    ScopePublish,
 		},
 		{
-			name:           "no-browser flag sets R2WARE_GIT_NO_BROWSER=1",
-			goos:           "linux",
-			env:            []string{"WAYLAND_DISPLAY=wayland-1", "PATH=/usr/bin"},
-			opts:           LoginOptions{Origin: "http://127.0.0.1:3000/site", NoBrowser: true},
-			returnedSecret: r2TokenSecret,
-			wantOrigin:     "http://127.0.0.1:3000",
-			wantStdin:      "protocol=http\nhost=127.0.0.1:3000\n\n",
-			wantHeadless:   true,
-			wantScope:      ScopePreview,
+			name:         "no-browser flag sets R2WARE_GIT_NO_BROWSER=1",
+			goos:         "linux",
+			env:          []string{"WAYLAND_DISPLAY=wayland-1", "PATH=/usr/bin"},
+			opts:         LoginOptions{Origin: "http://127.0.0.1:3000/site", NoBrowser: true},
+			helperSecret: r2TokenSecret,
+			wantOrigin:   "http://127.0.0.1:3000",
+			wantHeadless: true,
+			wantScope:    ScopePreview,
 		},
 		{
-			name:           "headless linux without display sets R2WARE_GIT_NO_BROWSER=1 automatically",
-			goos:           "linux",
-			env:            []string{"PATH=/usr/bin"},
-			opts:           LoginOptions{},
-			returnedSecret: r2TokenSecret,
-			wantOrigin:     "https://r2ware.dev",
-			wantStdin:      "protocol=https\nhost=r2ware.dev\n\n",
-			wantHeadless:   true,
-			wantScope:      ScopePreview,
+			name:         "headless linux without display sets R2WARE_GIT_NO_BROWSER=1 automatically",
+			goos:         "linux",
+			env:          []string{"PATH=/usr/bin"},
+			opts:         LoginOptions{},
+			helperSecret: r2TokenSecret,
+			wantOrigin:   "https://r2ware.dev",
+			wantHeadless: true,
+			wantScope:    ScopePreview,
 		},
 	}
 
@@ -253,25 +249,22 @@ func TestLoginBrowserAndHeadlessFlowsAndSecretRedaction(t *testing.T) {
 			gitPath := "/usr/bin/git"
 
 			gitCfg := map[string]string{}
-			var gotGetCall recordedCall
-			var sawGet bool
+			approvalLink := tc.wantOrigin + "/auth/git/approve#ABCD-EFGH"
+			var signInCall recordedCall
 
 			runner := newFakeRunner(map[string]string{
 				credentialHelperBinary: helperPath,
 				"git":                  gitPath,
 			}, func(spec execx.Spec, call recordedCall) (execx.Result, error) {
 				switch {
-				case call.Name == helperPath && slices.Equal(call.Args, []string{"get"}):
-					sawGet = true
-					gotGetCall = call
-					stderrMsg := approvalLine1 + "\n" + approvalLine2 + "\n"
-					if spec.StderrWriter != nil {
-						_, _ = io.WriteString(spec.StderrWriter, stderrMsg)
+				case call.Name == helperPath && slices.Equal(call.Args, []string{"sign-in", "--json", tc.wantOrigin}):
+					signInCall = call
+					if spec.Stdin != nil || spec.CaptureLimit <= 0 || spec.StderrWriter == nil {
+						t.Fatal("expected bounded sign-in without stdin and with streamed instructions")
 					}
-					return execx.Result{
-						Stdout: fmt.Sprintf("protocol=https\nhost=r2ware.dev\nusername=x-access-token\npassword=%s\n\n", tc.returnedSecret),
-						Stderr: stderrMsg,
-					}, nil
+					stderrMsg := tc.helperSecret + "\n" + approvalLine + "\n" + approvalLink + "\n"
+					_, _ = io.WriteString(spec.StderrWriter, stderrMsg)
+					return execx.Result{Stdout: signedInResponse, Stderr: stderrMsg}, nil
 
 				case call.Name == helperPath && slices.Equal(call.Args, []string{"whoami", "--json", tc.wantOrigin}):
 					return execx.Result{
@@ -329,21 +322,18 @@ func TestLoginBrowserAndHeadlessFlowsAndSecretRedaction(t *testing.T) {
 			if !slices.Equal(bs.authHelperCalls, []string{tc.wantOrigin}) {
 				t.Errorf("EnsureR2wareAuthHelper calls = %v, want [%s]", bs.authHelperCalls, tc.wantOrigin)
 			}
-			if !sawGet {
-				t.Fatalf("expected git-credential-r2ware get to be called")
-			}
-			if gotGetCall.Stdin != tc.wantStdin {
-				t.Errorf("get stdin = %q, want %q", gotGetCall.Stdin, tc.wantStdin)
+			if signInCall.Name != helperPath {
+				t.Fatal("expected sign-in to be called")
 			}
 
-			noBrowserVal, hasNoBrowser := execx.EnvValue(gotGetCall.Env, envNoBrowser)
+			noBrowserVal, hasNoBrowser := execx.EnvValue(signInCall.Env, envNoBrowser)
 			if tc.wantHeadless {
 				if !hasNoBrowser || noBrowserVal != "1" {
 					t.Errorf("expected R2WARE_GIT_NO_BROWSER=1 in env, got (%q, %v)", noBrowserVal, hasNoBrowser)
 				}
 			} else {
 				if hasNoBrowser && noBrowserVal == "1" {
-					t.Errorf("expected browser mode without R2WARE_GIT_NO_BROWSER=1, got env %v", gotGetCall.Env)
+					t.Errorf("expected browser mode without R2WARE_GIT_NO_BROWSER=1, got env %v", signInCall.Env)
 				}
 			}
 
@@ -358,11 +348,11 @@ func TestLoginBrowserAndHeadlessFlowsAndSecretRedaction(t *testing.T) {
 			}
 
 			// Approval instructions must be surfaced on stderr.
-			if !strings.Contains(stderr.String(), approvalLine1) || !strings.Contains(stderr.String(), approvalLine2) {
+			if strings.Count(stderr.String(), approvalLine) != 1 || strings.Count(stderr.String(), approvalLink) != 1 {
 				t.Errorf("stderr missing approval instructions: %q", stderr.String())
 			}
 
-			// Returned secret must NEVER appear in stdout, stderr, or auth.json.
+			// The helper diagnostic must never appear in stdout, stderr, or auth.json.
 			rawStore, err := os.ReadFile(storePath)
 			if err != nil {
 				t.Fatalf("read auth.json: %v", err)
@@ -372,8 +362,8 @@ func TestLoginBrowserAndHeadlessFlowsAndSecretRedaction(t *testing.T) {
 				"stderr":    stderr.String(),
 				"auth.json": string(rawStore),
 			} {
-				if strings.Contains(content, tc.returnedSecret) {
-					t.Errorf("%s leaked returned password secret: %q", label, content)
+				if strings.Contains(content, tc.helperSecret) {
+					t.Errorf("%s leaked helper diagnostic: %q", label, content)
 				}
 			}
 		})
@@ -468,8 +458,8 @@ func TestLoginGitAuthorshipPrecedenceAndNoSilentOverwrite(t *testing.T) {
 			var writeKeys []string
 			runner := newFakeRunner(nil, func(_ execx.Spec, call recordedCall) (execx.Result, error) {
 				switch {
-				case call.Name == helperPath && slices.Equal(call.Args, []string{"get"}):
-					return execx.Result{Stdout: "password=r2g_tok\n\n"}, nil
+				case call.Name == helperPath && slices.Equal(call.Args, []string{"sign-in", "--json", DefaultOrigin}):
+					return execx.Result{Stdout: signedInResponse}, nil
 				case call.Name == helperPath && len(call.Args) == 3 && call.Args[0] == "whoami":
 					return execx.Result{
 						Stdout: fmt.Sprintf(`{"origin":"https://r2ware.dev","name":%q,"email":%q,"scope":%q}`, tc.whoamiName, tc.whoamiEmail, tc.whoamiScope),
@@ -548,8 +538,8 @@ func TestLoginGracefulFallbackWhenWhoamiUnsupported(t *testing.T) {
 	}{
 		{
 			name:         "unknown subcommand error falls back to existing git config",
-			whoamiRes:    execx.Result{Stderr: "unknown command: whoami\n", ExitCode: 2},
-			whoamiErr:    errors.New("exit status 2"),
+			whoamiRes:    execx.Result{Stderr: "unknown command: whoami private-diagnostic\n", ExitCode: 2},
+			whoamiErr:    errors.New("private-diagnostic"),
 			existingName: "Existing User",
 			existingMail: "existing@example.com",
 			wantName:     "Existing User",
@@ -570,8 +560,11 @@ func TestLoginGracefulFallbackWhenWhoamiUnsupported(t *testing.T) {
 		},
 		{
 			name:      "non-JSON usage text falls back cleanly with empty identity",
-			whoamiRes: execx.Result{Stdout: "usage: git-credential-r2ware <get|store|erase|sign-out>\n", ExitCode: 0},
-			whoamiErr: nil,
+			whoamiRes: execx.Result{Stdout: "private-diagnostic\n"},
+		},
+		{
+			name:      "identity for a different origin is ignored",
+			whoamiRes: execx.Result{Stdout: `{"origin":"https://other.example","name":"private-diagnostic","scope":"publish"}`},
 		},
 	}
 
@@ -592,8 +585,8 @@ func TestLoginGracefulFallbackWhenWhoamiUnsupported(t *testing.T) {
 
 			runner := newFakeRunner(nil, func(_ execx.Spec, call recordedCall) (execx.Result, error) {
 				switch {
-				case call.Name == helperPath && slices.Equal(call.Args, []string{"get"}):
-					return execx.Result{Stdout: "password=r2g_tok\n\n"}, nil
+				case call.Name == helperPath && slices.Equal(call.Args, []string{"sign-in", "--json", DefaultOrigin}):
+					return execx.Result{Stdout: signedInResponse}, nil
 				case call.Name == helperPath && len(call.Args) == 3 && call.Args[0] == "whoami":
 					return tc.whoamiRes, tc.whoamiErr
 				case call.Name == gitPath && len(call.Args) == 4 && call.Args[2] == "--get":
@@ -653,6 +646,10 @@ func TestLoginGracefulFallbackWhenWhoamiUnsupported(t *testing.T) {
 				t.Errorf("expected verbose diagnostic about whoami fallback, got %q", stderr.String())
 			}
 
+			if strings.Contains(stderr.String(), "private-diagnostic") {
+				t.Fatal("whoami leaked helper diagnostic")
+			}
+
 			acct, ok, err := NewStore(storePath).Get(DefaultOrigin)
 			if err != nil || !ok {
 				t.Fatalf("expected account saved in auth.json, got (%+v, %v, %v)", acct, ok, err)
@@ -664,44 +661,81 @@ func TestLoginGracefulFallbackWhenWhoamiUnsupported(t *testing.T) {
 	}
 }
 
-func TestLoginCredentialGetErrorNeverLeaksStdoutPassword(t *testing.T) {
-	tmp := t.TempDir()
-	helperPath := "/bin/git-credential-r2ware"
+func TestLoginRequiresExactSignInReceipt(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		res  execx.Result
+		err  error
+	}{
+		{"unsupported", execx.Result{}, nil},
+		{"bad status", execx.Result{Stdout: signedInResponse, ExitCode: 1}, nil},
+		{"failed", execx.Result{Stdout: signedInResponse}, errors.New("private-diagnostic")},
+		{"truncated", execx.Result{Stdout: signedInResponse, StdoutTruncated: true}, nil},
+		{"negative", execx.Result{Stdout: "{\"signed_in\":false}\n"}, nil},
+		{"missing newline", execx.Result{Stdout: strings.TrimSpace(signedInResponse)}, nil},
+		{"duplicate", execx.Result{Stdout: "{\"signed_in\":true,\"signed_in\":true}\n"}, nil},
+		{"extra key", execx.Result{Stdout: "{\"signed_in\":true,\"unexpected\":\"private-diagnostic\"}\n"}, nil},
+		{"extra object", execx.Result{Stdout: signedInResponse + signedInResponse}, nil},
+		{"wrong protocol", execx.Result{Stdout: "password=private-diagnostic\n"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out, diag bytes.Buffer
+			storePath := filepath.Join(t.TempDir(), "auth.json")
+			runner := newFakeRunner(nil, func(spec execx.Spec, call recordedCall) (execx.Result, error) {
+				if call.Name != credentialHelperBinary || !slices.Equal(call.Args, []string{"sign-in", "--json", DefaultOrigin}) || spec.Stdin != nil {
+					t.Fatalf("unexpected command: %s %v", call.Name, call.Args)
+				}
+				res := tc.res
+				res.Stderr = "private-diagnostic\n"
+				_, _ = io.WriteString(spec.StderrWriter, res.Stderr)
+				return res, tc.err
+			})
+			mgr := New(Options{
+				Runner:       runner,
+				Printer:      output.New(output.Options{Stdout: &out, Stderr: &diag, Verbose: true, JSON: true}),
+				Bootstrapper: &fakeBootstrapper{},
+				Store:        NewStore(storePath),
+			})
+			_, err := mgr.Login(t.Context(), LoginOptions{})
+			if err == nil || len(runner.Calls()) != 1 {
+				t.Fatalf("expected one failed sign-in, got %v (calls: %d)", err, len(runner.Calls()))
+			}
+			if strings.Contains(err.Error()+out.String()+diag.String(), "private-diagnostic") {
+				t.Fatal("helper output or error leaked")
+			}
+			if _, err := os.Stat(storePath); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("saved account after failed sign-in")
+			}
+		})
+	}
+}
 
-	runner := newFakeRunner(nil, func(_ execx.Spec, call recordedCall) (execx.Result, error) {
-		if call.Name == helperPath && slices.Equal(call.Args, []string{"get"}) {
-			return execx.Result{
-				Stdout:   "password=ultra-secret-leaked-stdout\n",
-				Stderr:   "authorization expired for token r2g_secret999\n",
-				ExitCode: 1,
-			}, errors.New("exit status 1")
+func TestSignInNoticeOnlyShowsMatchingDevicePrompt(t *testing.T) {
+	const prompt = "Approve this Git sign-in in your browser using code: ABCD-EFGH\n"
+	const link = "https://r2ware.dev:8443/auth/git/approve#ABCD-EFGH"
+	var diag bytes.Buffer
+	w := &signInNotice{
+		printer: output.New(output.Options{Stderr: &diag, JSON: true}),
+		prefix:  "https://r2ware.dev:8443/auth/git/approve#",
+	}
+	for _, input := range []string{
+		"arbitrary diagnostic\n", link + "\n", prompt + "https://evil.example/auth/git/approve#ABCD-EFGH\n",
+		prompt + "https://r2ware.dev/auth/git/approve#ABCD-EFGH\n",
+		prompt + "https://r2ware.dev:8443/auth/git/approve#WXYZ-2345\n",
+		prompt + "diagnostic\n" + link + "\n", prompt + link + "?private\n",
+		strings.ReplaceAll(prompt+link+"\n", "ABCD-EFGH", "bad-code"),
+		prompt + link + strings.Repeat("x", 1<<18) + "\n",
+	} {
+		_, _ = io.WriteString(w, input)
+		if diag.Len() != 0 {
+			t.Fatalf("displayed unsafe notice: %s", diag.String())
 		}
-		return execx.Result{}, nil
-	})
-
-	mgr := New(Options{
-		Runner: runner,
-		Bootstrapper: &fakeBootstrapper{
-			baseTools:     bootstrap.BaseTools{GitPath: "/usr/bin/git"},
-			authHelperRes: bootstrap.AuthHelperResult{Origin: DefaultOrigin, HelperPath: helperPath},
-			effectiveEnv:  []string{"DISPLAY=:0"},
-		},
-		Store: NewStore(filepath.Join(tmp, "auth.json")),
-		GOOS:  "linux",
-	})
-
-	_, err := mgr.Login(context.Background(), LoginOptions{})
-	if err == nil {
-		t.Fatalf("expected Login error")
 	}
-	if strings.Contains(err.Error(), "ultra-secret-leaked-stdout") {
-		t.Errorf("error leaked stdout password: %v", err)
+	for _, fragment := range []string{prompt[:8], prompt[8:] + link[:11], link[11:] + "\n", prompt + link + "\n"} {
+		_, _ = io.WriteString(w, fragment)
 	}
-	if strings.Contains(err.Error(), "r2g_secret999") {
-		t.Errorf("error leaked stderr token: %v", err)
-	}
-	if !strings.Contains(err.Error(), output.RedactedPlaceholder) {
-		t.Errorf("expected redacted token in error: %v", err)
+	if diag.String() != prompt+link+"\n" {
+		t.Fatalf("unexpected prompt: %q", diag.String())
 	}
 }
 
@@ -831,22 +865,26 @@ func TestLoginWithRealGitGlobalConfig(t *testing.T) {
 		t.Fatalf("write fake mise: %v", err)
 	}
 
-	// Fake git-credential-r2ware binary handling get, whoami, and sign-out.
+	// Record the helper actions so only the separate Git operation may use get.
 	helperBin := filepath.Join(localBin, credentialHelperBinary)
 	helperScript := `#!/bin/sh
 set -eu
-case "${1:-}" in
-  get)
-    cat >/dev/null
-    echo "Approve login at https://r2ware.dev/auth/git/approve with code WXYZ-1234" >&2
-    echo "protocol=https"
-    echo "host=r2ware.dev"
-    echo "username=x-access-token"
-    echo "password=r2g_real_subprocess_secret_42"
-    echo ""
+echo "$*" >>"$HOME/actions"
+case "$1" in
+  sign-in)
+    if read -r input; then exit 1; fi
+    echo "private-diagnostic" >&2
+    echo "Approve this Git sign-in in your browser using code: WXYZ-2345" >&2
+    echo "https://login.test/auth/git/approve#WXYZ-2345" >&2
+    echo '{"signed_in":true}'
     ;;
   whoami)
-    echo '{"origin":"https://r2ware.dev","name":"Alice Owner","email":"alice@example.com","scope":"publish"}'
+    echo '{"origin":"https://login.test","name":"Alice Owner","email":"alice@example.com","scope":"publish"}'
+    ;;
+  get)
+    cat >/dev/null
+    echo "username=r2ware"
+    echo "password=r2g_real_subprocess_secret_42"
     ;;
   sign-out)
     exit 0
@@ -866,7 +904,7 @@ esac
 		"PATH=" + localBin + string(os.PathListSeparator) + filepath.Dir(gitBin),
 		"GIT_CONFIG_GLOBAL=" + globalGitConfig,
 		"GIT_CONFIG_NOSYSTEM=1",
-		"DISPLAY=:0",
+		"GIT_TERMINAL_PROMPT=0",
 	}
 
 	var stdout, stderr bytes.Buffer
@@ -883,12 +921,26 @@ esac
 		Env:     env,
 	})
 
-	res, err := mgr.Login(context.Background(), LoginOptions{})
+	const origin = "https://login.test"
+	res, err := mgr.Login(t.Context(), LoginOptions{Origin: origin, Headless: true})
 	if err != nil {
 		t.Fatalf("Login() with real git error: %v", err)
 	}
 	if res.Name != "Alice Owner" || res.Email != "alice@example.com" || res.Scope != ScopePublish {
 		t.Errorf("unexpected LoginResult: %+v", res)
+	}
+
+	checkActions := func(want string) {
+		t.Helper()
+		got, err := os.ReadFile(filepath.Join(tmp, "actions"))
+		if err != nil || string(got) != want {
+			t.Fatalf("unexpected helper calls: %q, error %v", got, err)
+		}
+	}
+	const signInCalls = "sign-in --json https://login.test\nwhoami --json https://login.test\n"
+	checkActions(signInCalls)
+	if !strings.Contains(stderr.String(), origin+"/auth/git/approve#WXYZ-2345") || strings.Contains(stderr.String(), "private-diagnostic") {
+		t.Fatalf("unexpected sign-in instructions: %q", stderr.String())
 	}
 
 	// Verify real git config recorded user.name, user.email, and credential helper.
@@ -909,22 +961,34 @@ esac
 		t.Errorf("real git user.email = %q, want alice@example.com", got)
 	}
 
-	// Verify auth.json exists with 0600 permissions and no secret leakage.
+	// Exercise Git's helper lookup without contacting any server. Discard
+	// the synthetic credential and check only the recorded action.
+	fill := exec.CommandContext(t.Context(), gitBin, "credential", "fill")
+	fill.Dir, fill.Env = tmp, env
+	fill.Stdin = strings.NewReader("url=" + origin + "/git/example.git\n\n")
+	if err := fill.Run(); err != nil {
+		t.Fatalf("git credential fill failed: %v", err)
+	}
+	checkActions(signInCalls + "get\n")
+
+	// Verify auth.json contains no secret or diagnostic.
 	rawStore, err := os.ReadFile(res.AuthStorePath)
 	if err != nil {
 		t.Fatalf("read auth.json: %v", err)
 	}
-	if strings.Contains(string(rawStore), "r2g_real_subprocess_secret_42") ||
+	if strings.Contains(string(rawStore), "private-diagnostic") ||
+		strings.Contains(string(rawStore), "r2g_real_subprocess_secret_42") ||
 		strings.Contains(stderr.String(), "r2g_real_subprocess_secret_42") ||
 		strings.Contains(stdout.String(), "r2g_real_subprocess_secret_42") {
 		t.Fatalf("secret leaked in outputs or auth.json")
 	}
 
 	// Logout twice succeeds idempotently.
-	if _, err := mgr.Logout(context.Background(), ""); err != nil {
+	if _, err := mgr.Logout(t.Context(), origin); err != nil {
 		t.Fatalf("first Logout() error: %v", err)
 	}
-	if _, err := mgr.Logout(context.Background(), ""); err != nil {
+	if _, err := mgr.Logout(t.Context(), origin); err != nil {
 		t.Fatalf("second Logout() error: %v", err)
 	}
+	checkActions(signInCalls + "get\nsign-out https://login.test\nsign-out https://login.test\n")
 }
