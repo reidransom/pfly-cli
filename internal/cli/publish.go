@@ -90,7 +90,7 @@ func (w *lockedWorkspace) applyPublish(ctx context.Context, r *deploymentReport,
 	}
 
 	if p.BaseRevision != p.Revision {
-		r.Push, err = w.git.PushPublication(ctx, w.root, checkout.Live, p.dash.Raw, intent)
+		r.Push, err = w.git.PushPublication(ctx, w.root, checkout.Live, p.destination, intent)
 		if err != nil {
 			undo, err = w.reconcilePublish(ctx, r, p, err)
 			return err
@@ -107,7 +107,7 @@ func (w *lockedWorkspace) applyPublish(ctx context.Context, r *deploymentReport,
 
 	result, err := w.mise.RunDeploy(ctx, w.root, misex.DeployOptions{
 		Revision: p.Revision, Branch: p.TargetBranch, Environment: "live", Timeout: timeout,
-		TargetURL: p.TargetURL, PublishIntent: intent,
+		TargetURL: p.TargetURL,
 	})
 	if err == nil && canonicalLiveURL(result.URL) != p.TargetURL {
 		err = NewError(misex.CodeDeployUnverified, "The published address did not match the reviewed Live Website.")

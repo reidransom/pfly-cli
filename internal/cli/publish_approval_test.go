@@ -60,7 +60,7 @@ func (r *approvalRunner) Run(ctx context.Context, spec execx.Spec) (execx.Result
 	if strings.Contains(joined, firstID) || strings.Contains(joined, retryID) || strings.Contains(strings.Join(env, " "), "inherited-example") {
 		t.Fatalf("unexpected material for %s", joined)
 	}
-	header, wantID, wantURL := "", "", ""
+	header, wantURL := "", ""
 	if slices.Contains(args, "push") {
 		r.pushes++
 		if r.intent != "" {
@@ -72,12 +72,12 @@ func (r *approvalRunner) Run(ctx context.Context, spec execx.Spec) (execx.Result
 	}
 	if slices.Contains(args, "deploy") {
 		r.deployments++
-		wantID, wantURL = r.intent, r.plan.TargetURL
-		if wantID != "" {
-			_, _ = io.WriteString(spec.StderrWriter, "progress "+wantID+"\n")
+		wantURL = r.plan.TargetURL
+		if r.intent != "" && strings.Contains(strings.Join(env, "\n"), r.intent) {
+			t.Fatal("approval leaked to deployment environment")
 		}
 	}
-	for key, want := range map[string]string{"PFLY_GIT_HEADER": header, "R2WARE_PUBLISH_INTENT": wantID, "PFLY_TARGET_URL": wantURL} {
+	for key, want := range map[string]string{"PFLY_GIT_HEADER": header, "R2WARE_PUBLISH_INTENT": "", "PFLY_TARGET_URL": wantURL} {
 		if got, ok := execx.EnvValue(env, key); got != want || ok != (want != "") {
 			t.Fatalf("incorrect %s for %s", key, joined)
 		}

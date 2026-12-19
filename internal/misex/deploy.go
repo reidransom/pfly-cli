@@ -15,12 +15,11 @@ import (
 const DefaultDeployTimeout = 10 * time.Minute
 
 type DeployOptions struct {
-	Revision      string
-	Branch        string
-	Environment   string
-	TargetURL     string
-	PublishIntent string
-	Timeout       time.Duration
+	Revision    string
+	Branch      string
+	Environment string
+	TargetURL   string
+	Timeout     time.Duration
 }
 
 type DeployResult struct {
@@ -50,14 +49,11 @@ func (c *Client) RunDeploy(ctx context.Context, repoRoot string, opts DeployOpti
 	spec.CaptureLimit = 64 << 10
 	if opts.Environment == "live" {
 		spec.ExtraEnv = append(spec.ExtraEnv, "PFLY_TARGET_URL="+opts.TargetURL)
-		if opts.PublishIntent != "" {
-			spec.ExtraEnv = append(spec.ExtraEnv, "R2WARE_PUBLISH_INTENT="+opts.PublishIntent)
-		}
 	}
 	token, _ := execx.EnvValue(c.env, "DASH_API_TOKEN")
 	var notices *output.NoticeWriter
 	if c.printer != nil {
-		notices = output.NewNoticeWriter(c.printer, token, opts.PublishIntent)
+		notices = output.NewNoticeWriter(c.printer, token)
 		spec.StderrWriter = notices
 	}
 	res, err := c.runner.Run(runCtx, spec)
@@ -73,7 +69,7 @@ func (c *Client) RunDeploy(ctx context.Context, repoRoot string, opts DeployOpti
 	// or diagnostics already shown on stderr.
 	detail := ""
 	if notices == nil && !res.StderrTruncated {
-		detail = output.RedactWithSecrets(res.Stderr, token, opts.PublishIntent)
+		detail = output.RedactWithSecrets(res.Stderr, token)
 	}
 	if cause := runCtx.Err(); cause != nil {
 		msg := "Deployment was interrupted. Check website status before retrying."
@@ -100,7 +96,7 @@ func (c *Client) RunDeploy(ctx context.Context, repoRoot string, opts DeployOpti
 			"The deployment response did not match the expected branch and environment.", detail)
 	}
 	u, err := ValidateHTTPURL(result.URL)
-	if err != nil || u.User != nil || output.RedactWithSecrets(result.URL, token, opts.PublishIntent) != result.URL {
+	if err != nil || u.User != nil || output.RedactWithSecrets(result.URL, token) != result.URL {
 		return DeployResult{}, newError(CodeDeployUnverified, ErrDeployUnverified,
 			"The deployment task did not return a valid public website URL.", detail)
 	}

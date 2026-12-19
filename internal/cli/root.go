@@ -113,8 +113,14 @@ func (a *App) baseEnv() []string {
 	}
 	// Only a freshly confirmed publication may supply these values.
 	return slices.DeleteFunc(slices.Clone(env), func(entry string) bool {
-		return strings.HasPrefix(entry, "R2WARE_PUBLISH_INTENT=") ||
-			strings.HasPrefix(entry, "PFLY_GIT_HEADER=") || strings.HasPrefix(entry, "PFLY_TARGET_URL=")
+		key, _, _ := strings.Cut(entry, "=")
+		switch strings.ToUpper(key) {
+		case "R2WARE_PUBLISH_INTENT", "PFLY_GIT_HEADER", "PFLY_API_TOKEN", "PFLY_GRANT_ID",
+			"PFLY_TARGET_URL", "PFLY_UPLOAD_ID", "PFLY_API_ORIGIN", "PFLY_SITE", "PFLY_CDN_URL",
+			"PFLY_BRANCH", "PFLY_REVISION", "PFLY_ENVIRONMENT", "PFLY_REPOSITORY":
+			return true
+		}
+		return false
 	})
 }
 
