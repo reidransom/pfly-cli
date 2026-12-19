@@ -89,6 +89,10 @@ func New(opts Options) *Client {
 // CheckRootMiseTOML verifies that <repoRoot>/mise.toml exists as a regular file
 // and returns its exact path.
 func (c *Client) CheckRootMiseTOML(repoRoot string) (string, error) {
+	return rootMiseTOML(repoRoot)
+}
+
+func rootMiseTOML(repoRoot string) (string, error) {
 	trimmed := strings.TrimSpace(repoRoot)
 	if trimmed == "" {
 		return "", newError(CodeMissingMiseTOML, ErrMissingMiseTOML,
@@ -99,10 +103,10 @@ func (c *Client) CheckRootMiseTOML(repoRoot string) (string, error) {
 	cleanRoot := filepath.Clean(trimmed)
 	// A path-list separator would silently turn the ceiling into two paths,
 	// allowing mise to discover and trust unrelated parent configurations.
-	if strings.ContainsRune(filepath.Dir(cleanRoot), os.PathListSeparator) {
+	if strings.ContainsRune(cleanRoot, os.PathListSeparator) {
 		return "", newError(CodeMiseTrustFailed, ErrMiseTrustFailed,
 			"Could not isolate the website configuration.",
-			"Choose a parent folder whose path does not contain a colon.")
+			"Choose a website folder whose path does not contain a colon.")
 	}
 	miseTOML := filepath.Join(cleanRoot, "mise.toml")
 
@@ -167,70 +171,6 @@ func (c *Client) PrepareWorkspace(ctx context.Context, repoRoot string) error {
 
 	c.logVerboseOutput("mise install", res)
 	return nil
-}
-
-type taskEntry struct {
-	Name   string `json:"name"`
-	Source string `json:"source"`
-}
-
-func (c *Client) taskEntries(ctx context.Context, repoRoot string) ([]taskEntry, error) {
-	cleanRoot := filepath.Clean(strings.TrimSpace(repoRoot))
-	c.verbosef("listing mise tasks in %s", cleanRoot)
-
-	res, err := c.execMise(ctx, cleanRoot, "tasks", "--json")
-	if err != nil {
-		return nil, wrapError(CodeMiseTasksFailed, ErrMiseTasksFailed, err,
-			"Could not list project tasks.",
-			commandDetail(res))
-	}
-
-	// The task listing contains full scripts. Keep it out of diagnostics.
-	var entries []taskEntry
-	if err := decodeStrictJSONArray(res.Stdout, &entries); err != nil {
-		return nil, wrapError(CodeMiseTasksFailed, ErrMiseTasksFailed, err,
-			"Could not parse project tasks.",
-			err.Error())
-	}
-	return entries, nil
-}
-
-// CheckDeployTask rejects a deploy task inherited from a parent or global config.
-func (c *Client) CheckDeployTask(ctx context.Context, repoRoot string) error {
-	entries, err := c.taskEntries(ctx, repoRoot)
-	if err != nil {
-		return err
-	}
-	for _, task := range entries {
-		if task.Name == TaskDeploy && task.Source == filepath.Join(repoRoot, "mise.toml") {
-			return nil
-		}
-	}
-	return newError(CodeMiseTasksFailed, errors.Join(ErrMiseTasksFailed, ErrDeployTaskMissing),
-		"Ask the developer to add a deployment task to the website configuration.", "")
-}
-
-// ListTasks runs `mise tasks --json` in repoRoot and returns the declared task names.
-func (c *Client) ListTasks(ctx context.Context, repoRoot string) ([]string, error) {
-	entries, err := c.taskEntries(ctx, repoRoot)
-	if err != nil {
-		return nil, err
-	}
-	seen := make(map[string]struct{}, len(entries))
-	names := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		name := strings.TrimSpace(entry.Name)
-		if name == "" {
-			continue
-		}
-		if _, exists := seen[name]; exists {
-			continue
-		}
-		seen[name] = struct{}{}
-		names = append(names, name)
-	}
-
-	return names, nil
 }
 
 // RunPreview runs `mise run --quiet --output interleave preview` in repoRoot with timeout,
@@ -339,7 +279,12 @@ func (c *Client) execMise(ctx context.Context, dir string, args ...string) (exec
 	if err != nil {
 		return execx.Result{Stderr: err.Error()}, err
 	}
-	return c.runner.Run(ctx, spec)
+	spec.CaptureLimit = 64 << 10
+	res, err := c.runner.Run(ctx, spec)
+	if err == nil && (res.StdoutTruncated || res.StderrTruncated) && (args[0] == "run" || args[len(args)-1] == "--show") {
+		return execx.Result{}, errors.New("mise response exceeded the size limit")
+	}
+	return res, err
 }
 
 func (c *Client) workspaceSpec(dir string, args ...string) (execx.Spec, error) {
@@ -351,26 +296,26 @@ func (c *Client) workspaceSpec(dir string, args ...string) (execx.Spec, error) {
 	if err != nil {
 		return execx.Spec{}, err
 	}
-	// mise install and run automatically trust their active project configs.
-	// Stop discovery before the repository's parent, even from a symlinked path.
-	// Ignore local task overrides and alternate tool version files.
-	env := execx.MergeEnv(c.env,
-		"MISE_OVERRIDE_CONFIG_FILENAMES=mise.toml",
-		"MISE_OVERRIDE_TOOL_VERSIONS_FILENAMES=none",
-	)
-	if parent := filepath.Dir(root); parent != root {
-		if strings.ContainsRune(parent, os.PathListSeparator) {
-			return execx.Spec{}, errors.New("move the workspace to a path without a path-list separator to restrict mise configuration discovery")
+	p, err := readProject(root)
+	if err != nil {
+		return execx.Spec{}, err
+	}
+	if len(args) > 0 && args[0] == "run" {
+		task := args[len(args)-1]
+		if !workflowTask(task) || p.tasks[task] == nil {
+			return execx.Spec{}, invalidContract("Define the requested website task in the root file.")
 		}
-		ceiling, _ := execx.EnvValue(env, "MISE_CEILING_PATHS")
-		paths := append(filepath.SplitList(ceiling), parent)
-		env = execx.MergeEnv(env, "MISE_CEILING_PATHS="+strings.Join(paths, string(os.PathListSeparator)))
+		if task == TaskDeploy {
+			if err := p.requireContract(); err != nil {
+				return execx.Spec{}, err
+			}
+		}
 	}
 	return execx.Spec{
 		Name:        c.misePath,
 		Args:        args,
 		Dir:         dir,
-		Env:         env,
+		Env:         p.workspaceEnv(root, c.env),
 		CancelGrace: miseCancelGrace,
 	}, nil
 }
@@ -433,31 +378,43 @@ func decodeStrictJSONObject(raw string, dst any) error {
 		return errors.New("stdout must be a JSON object")
 	}
 	dec := json.NewDecoder(strings.NewReader(trimmed))
-	if err := dec.Decode(dst); err != nil {
+	dec.UseNumber()
+	if err := checkJSONKeys(dec); err != nil {
 		return err
 	}
-	var extra any
-	if err := dec.Decode(&extra); err != io.EOF {
+	if _, err := dec.Token(); err != io.EOF {
 		return errors.New("unexpected trailing data after JSON object")
 	}
-	return nil
+	return json.Unmarshal([]byte(trimmed), dst)
 }
 
-func decodeStrictJSONArray(raw string, dst any) error {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return errors.New("stdout was empty")
-	}
-	if !strings.HasPrefix(trimmed, "[") {
-		return errors.New("stdout must be a JSON array")
-	}
-	dec := json.NewDecoder(strings.NewReader(trimmed))
-	if err := dec.Decode(dst); err != nil {
+// Go's struct unmarshaler accepts duplicate keys and case aliases. Check all
+// objects, including nested status payloads, before decoding the result.
+func checkJSONKeys(dec *json.Decoder) error {
+	tok, err := dec.Token()
+	if err != nil {
 		return err
 	}
-	var extra any
-	if err := dec.Decode(&extra); err != io.EOF {
-		return errors.New("unexpected trailing data after JSON array")
+	if tok != json.Delim('{') && tok != json.Delim('[') {
+		return nil
 	}
-	return nil
+	seen := make(map[string]bool)
+	for dec.More() {
+		if tok == json.Delim('{') {
+			key, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			name, ok := key.(string)
+			if !ok || seen[strings.ToUpper(name)] {
+				return errors.New("invalid or duplicate JSON field")
+			}
+			seen[strings.ToUpper(name)] = true
+		}
+		if err := checkJSONKeys(dec); err != nil {
+			return err
+		}
+	}
+	_, err = dec.Token()
+	return err
 }

@@ -97,10 +97,7 @@ func TestPrepareWorkspaceRejectsAmbiguousCeiling(t *testing.T) {
 }
 
 func TestWorkspaceSpecIsolatesSymlinkedWorkspace(t *testing.T) {
-	root := filepath.Join(t.TempDir(), "website")
-	if err := os.Mkdir(root, 0755); err != nil {
-		t.Fatal(err)
-	}
+	root := genericRoot(t)
 	link := filepath.Join(t.TempDir(), "link")
 	if err := os.Symlink(root, link); err != nil {
 		t.Fatal(err)
@@ -287,127 +284,8 @@ func TestPrepareWorkspace_TrustAndInstallFailures(t *testing.T) {
 	})
 }
 
-func TestListTasks(t *testing.T) {
-	repoRoot := t.TempDir()
-
-	t.Run("parses task names from mise tasks --json", func(t *testing.T) {
-		runner := &fakeRunner{
-			fn: func(_ context.Context, spec execx.Spec) (execx.Result, error) {
-				return execx.Result{
-					Stdout: `[
-  {"name": "preview", "description": "Start preview", "aliases": []},
-  {"name": "status", "description": "Check status"},
-  {"name": "deploy", "description": "Deploy site"},
-  {"name": "preview", "description": "Duplicate ignored"}
-]`,
-					Stderr: "mise WARN update available\n",
-				}, nil
-			},
-		}
-
-		client := New(Options{Runner: runner})
-		tasks, err := client.ListTasks(context.Background(), repoRoot)
-		if err != nil {
-			t.Fatalf("ListTasks returned error: %v", err)
-		}
-
-		want := []string{"preview", "status", "deploy"}
-		if !reflect.DeepEqual(tasks, want) {
-			t.Fatalf("expected tasks %v, got %v", want, tasks)
-		}
-		if len(runner.calls) != 1 || !reflect.DeepEqual(runner.calls[0].Args, []string{"tasks", "--json"}) || runner.calls[0].Dir != repoRoot {
-			t.Fatalf("unexpected command invocation: %+v", runner.calls)
-		}
-	})
-
-	t.Run("empty array returns empty slice", func(t *testing.T) {
-		runner := &fakeRunner{
-			fn: func(_ context.Context, _ execx.Spec) (execx.Result, error) {
-				return execx.Result{Stdout: "[]\n"}, nil
-			},
-		}
-		client := New(Options{Runner: runner})
-		tasks, err := client.ListTasks(context.Background(), repoRoot)
-		if err != nil {
-			t.Fatalf("ListTasks returned error: %v", err)
-		}
-		if len(tasks) != 0 {
-			t.Fatalf("expected empty tasks slice, got %v", tasks)
-		}
-	})
-
-	t.Run("rejects malformed json and command failures", func(t *testing.T) {
-		for _, tc := range []struct {
-			name   string
-			res    execx.Result
-			runErr error
-		}{
-			{
-				name:   "non-zero exit",
-				res:    execx.Result{ExitCode: 1, Stderr: "mise error r2a_secret"},
-				runErr: errors.New("exit status 1"),
-			},
-			{
-				name: "non-array object",
-				res:  execx.Result{Stdout: `{"name":"preview"}`},
-			},
-			{
-				name: "trailing garbage",
-				res:  execx.Result{Stdout: `[{"name":"preview"}] stray`},
-			},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				runner := &fakeRunner{
-					fn: func(_ context.Context, _ execx.Spec) (execx.Result, error) {
-						return tc.res, tc.runErr
-					},
-				}
-				client := New(Options{Runner: runner})
-				_, err := client.ListTasks(context.Background(), repoRoot)
-				if !errors.Is(err, ErrMiseTasksFailed) {
-					t.Fatalf("expected ErrMiseTasksFailed, got %v", err)
-				}
-				if strings.Contains(err.Error(), "r2a_secret") {
-					t.Fatalf("expected secret to be redacted in %q", err.Error())
-				}
-			})
-		}
-	})
-}
-
-func TestCheckDeployTask(t *testing.T) {
-	root := t.TempDir()
-	listing := func(dir string) string {
-		return fmt.Sprintf(`[{"name":"deploy","source":%q}]`, filepath.Join(dir, "mise.toml"))
-	}
-	for _, tc := range []struct {
-		name, stdout string
-		runErr, want error
-	}{
-		{"root", listing(root), nil, nil},
-		{"absent", "[]", nil, ErrDeployTaskMissing},
-		{"inherited", listing(filepath.Dir(root)), nil, ErrDeployTaskMissing},
-		{"failed", "", errors.New("listing failed"), ErrMiseTasksFailed},
-		{"malformed", "[", nil, ErrMiseTasksFailed},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			runner := &fakeRunner{fn: func(context.Context, execx.Spec) (execx.Result, error) {
-				return execx.Result{Stdout: tc.stdout}, tc.runErr
-			}}
-			err := New(Options{Runner: runner}).CheckDeployTask(t.Context(), root)
-			if !errors.Is(err, tc.want) || errors.Is(err, ErrDeployTaskMissing) != (tc.want == ErrDeployTaskMissing) {
-				t.Fatalf("want %v, got %v", tc.want, err)
-			}
-			var taskErr *Error
-			if err != nil && (!errors.Is(err, ErrMiseTasksFailed) || !errors.As(err, &taskErr) || taskErr.Code != CodeMiseTasksFailed) {
-				t.Fatalf("lost task failure code or sentinel: %#v", err)
-			}
-		})
-	}
-}
-
 func TestRunPreview_ValidJSONIgnoresStderr(t *testing.T) {
-	repoRoot := t.TempDir()
+	repoRoot := genericRoot(t)
 	runner := &fakeRunner{
 		fn: func(_ context.Context, spec execx.Spec) (execx.Result, error) {
 			return execx.Result{
@@ -439,7 +317,7 @@ func TestRunPreview_ValidJSONIgnoresStderr(t *testing.T) {
 }
 
 func TestRunPreview_HTTPSWithExtraFields(t *testing.T) {
-	repoRoot := t.TempDir()
+	repoRoot := genericRoot(t)
 	runner := &fakeRunner{
 		fn: func(_ context.Context, _ execx.Spec) (execx.Result, error) {
 			return execx.Result{
@@ -459,7 +337,7 @@ func TestRunPreview_HTTPSWithExtraFields(t *testing.T) {
 }
 
 func TestRunPreview_Failures(t *testing.T) {
-	repoRoot := t.TempDir()
+	repoRoot := genericRoot(t)
 
 	cases := []struct {
 		name           string
@@ -590,7 +468,7 @@ func TestRunPreview_Failures(t *testing.T) {
 }
 
 func TestRunPreview_Timeout(t *testing.T) {
-	repoRoot := t.TempDir()
+	repoRoot := genericRoot(t)
 	runner := &fakeRunner{
 		fn: func(ctx context.Context, _ execx.Spec) (execx.Result, error) {
 			<-ctx.Done()
@@ -613,7 +491,7 @@ func TestRunPreview_Timeout(t *testing.T) {
 }
 
 func TestRunLocalStatus_ValidPayloads(t *testing.T) {
-	repoRoot := t.TempDir()
+	repoRoot := genericRoot(t)
 
 	t.Run("running local preview", func(t *testing.T) {
 		runner := &fakeRunner{
@@ -659,7 +537,7 @@ func TestRunLocalStatus_ValidPayloads(t *testing.T) {
 }
 
 func TestRunLocalStatus_Failures(t *testing.T) {
-	repoRoot := t.TempDir()
+	repoRoot := genericRoot(t)
 
 	cases := []struct {
 		name           string
@@ -739,7 +617,7 @@ func TestRunLocalStatus_Failures(t *testing.T) {
 }
 
 func TestRunRemoteStatus_ValidPayloads(t *testing.T) {
-	repoRoot := t.TempDir()
+	repoRoot := genericRoot(t)
 
 	t.Run("shared_preview and live_website populated", func(t *testing.T) {
 		payload := `{
@@ -765,7 +643,7 @@ func TestRunRemoteStatus_ValidPayloads(t *testing.T) {
 		}
 
 		client := New(Options{Runner: runner})
-		got, err := client.RunRemoteStatus(context.Background(), repoRoot, 10*time.Second)
+		got, err := client.RunRemoteStatus(context.Background(), repoRoot, 10*time.Second, RemoteStatusOptions{})
 		if err != nil {
 			t.Fatalf("RunRemoteStatus returned error: %v", err)
 		}
@@ -790,7 +668,7 @@ func TestRunRemoteStatus_ValidPayloads(t *testing.T) {
 			},
 		}
 		client := New(Options{Runner: runner})
-		got, err := client.RunRemoteStatus(context.Background(), repoRoot, 10*time.Second)
+		got, err := client.RunRemoteStatus(context.Background(), repoRoot, 10*time.Second, RemoteStatusOptions{})
 		if err != nil {
 			t.Fatalf("RunRemoteStatus returned error: %v", err)
 		}
@@ -807,7 +685,7 @@ func TestRunRemoteStatus_ValidPayloads(t *testing.T) {
 			},
 		}
 		client := New(Options{Runner: runner})
-		got, err := client.RunRemoteStatus(context.Background(), repoRoot, 10*time.Second)
+		got, err := client.RunRemoteStatus(context.Background(), repoRoot, 10*time.Second, RemoteStatusOptions{})
 		if err != nil {
 			t.Fatalf("RunRemoteStatus returned error: %v", err)
 		}
@@ -821,7 +699,7 @@ func TestRunRemoteStatus_ValidPayloads(t *testing.T) {
 }
 
 func TestRunRemoteStatus_Failures(t *testing.T) {
-	repoRoot := t.TempDir()
+	repoRoot := genericRoot(t)
 
 	cases := []struct {
 		name           string
@@ -879,7 +757,7 @@ func TestRunRemoteStatus_Failures(t *testing.T) {
 				},
 			}
 			client := New(Options{Runner: runner})
-			_, err := client.RunRemoteStatus(context.Background(), repoRoot, 5*time.Second)
+			_, err := client.RunRemoteStatus(context.Background(), repoRoot, 5*time.Second, RemoteStatusOptions{})
 			if !errors.Is(err, ErrStatusFailed) {
 				t.Fatalf("expected ErrStatusFailed, got %v", err)
 			}
@@ -899,12 +777,8 @@ func TestRunRemoteStatus_Failures(t *testing.T) {
 
 func TestIntegration_OSRunnerWithStubMise(t *testing.T) {
 	binDir := t.TempDir()
-	repoRoot := t.TempDir()
+	repoRoot := genericRoot(t)
 	logFile := filepath.Join(t.TempDir(), "mise.log")
-
-	if err := os.WriteFile(filepath.Join(repoRoot, "mise.toml"), []byte("[tasks.preview]\n"), 0o644); err != nil {
-		t.Fatalf("write mise.toml: %v", err)
-	}
 
 	stubPath := filepath.Join(binDir, "mise")
 	script := fmt.Sprintf(`#!/bin/sh
@@ -916,10 +790,6 @@ case "$1" in
     ;;
   install)
     echo "installing tools" >&2
-    exit 0
-    ;;
-  tasks)
-    echo '[{"name":"preview"},{"name":"local-status"},{"name":"remote-status"},{"name":"deploy"}]'
     exit 0
     ;;
   run)
@@ -974,7 +844,7 @@ exit 1
 	if err != nil {
 		t.Fatalf("ListTasks failed: %v", err)
 	}
-	if !reflect.DeepEqual(tasks, []string{"preview", "local-status", "remote-status", "deploy"}) {
+	if !reflect.DeepEqual(tasks, []string{"deploy", "local-status", "preview", "remote-status"}) {
 		t.Fatalf("unexpected tasks: %v", tasks)
 	}
 
@@ -994,7 +864,7 @@ exit 1
 		t.Fatalf("unexpected local status: %+v", localStatus)
 	}
 
-	remoteStatus, err := client.RunRemoteStatus(context.Background(), repoRoot, 5*time.Second)
+	remoteStatus, err := client.RunRemoteStatus(context.Background(), repoRoot, 5*time.Second, RemoteStatusOptions{})
 	if err != nil {
 		t.Fatalf("RunRemoteStatus failed: %v", err)
 	}
@@ -1112,7 +982,7 @@ printf '{"branch":"%s","environment":"%s","url":"https://site.test"}\n' "$PFLY_B
 	for _, name := range tasks {
 		taskSet[name] = true
 	}
-	for _, required := range []string{"preview", "local-status", "remote-status", "deploy"} {
+	for _, required := range []string{"deploy", "local-status", "preview", "remote-status"} {
 		if !taskSet[required] {
 			t.Fatalf("expected task %q in %v", required, tasks)
 		}
@@ -1134,7 +1004,7 @@ printf '{"branch":"%s","environment":"%s","url":"https://site.test"}\n' "$PFLY_B
 		t.Fatalf("unexpected local status result: %+v", localStatus)
 	}
 
-	remoteStatus, err := client.RunRemoteStatus(ctx, repoRoot, 15*time.Second)
+	remoteStatus, err := client.RunRemoteStatus(ctx, repoRoot, 15*time.Second, RemoteStatusOptions{})
 	if err != nil {
 		t.Fatalf("RunRemoteStatus against real mise failed: %v", err)
 	}
@@ -1167,7 +1037,7 @@ func TestRemoteStatusPreservesWarningsAndUnknownDeployment(t *testing.T) {
 				return execx.Result{Stdout: `{"shared_preview":null,"live_website":` + tc.live + "}", Stderr: "inspecting...\n" + tc.stderr}, nil
 			}}
 			client := New(Options{Runner: runner, Env: []string{"DASH_API_TOKEN=private-value"}})
-			got, err := client.RunRemoteStatus(t.Context(), t.TempDir(), DefaultTaskTimeout)
+			got, err := client.RunRemoteStatus(t.Context(), genericRoot(t), DefaultTaskTimeout, RemoteStatusOptions{})
 			if err != nil || got.SharedPreview != nil || got.LiveWebsite.Degraded() != tc.degraded {
 				t.Fatalf("status %+v, %v", got, err)
 			}
