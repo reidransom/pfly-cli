@@ -22,6 +22,7 @@ type statusReport struct {
 	LocalPreview  *misex.LocalPreviewStatus      `json:"local_preview"`
 	SharedPreview *misex.RemoteEnvironmentStatus `json:"shared_preview"`
 	LiveWebsite   *misex.RemoteEnvironmentStatus `json:"live_website"`
+	Outcome       *misex.UploadOutcome           `json:"outcome,omitempty"`
 	Partial       bool                           `json:"partial"`
 	Warnings      []statusWarning                `json:"warnings"`
 }
@@ -53,7 +54,7 @@ func (r *statusReport) warn(section, code, message string) {
 }
 
 func newStatusCommand(app *App) *cobra.Command {
-	var dir string
+	var dir, uploadID string
 	var timeout time.Duration
 	cmd := &cobra.Command{
 		Use:   "status",
@@ -63,13 +64,24 @@ func newStatusCommand(app *App) *cobra.Command {
 			if timeout <= 0 {
 				return NewError("invalid_timeout", "Timeout must be greater than zero.")
 			}
+			if cmd.Flags().Changed("upload") && !misex.ValidUploadID(uploadID) {
+				return NewError("invalid_upload_id", "Use the original lowercase UUID v4 with --upload.")
+			}
 			start, err := app.resolveDir(dir)
 			if err != nil {
 				return WrapError("workspace_error", "Could not determine the website folder.", err)
 			}
-			report, err := app.inspectStatus(cmd.Context(), start, timeout)
+			report, err := app.inspectStatus(cmd.Context(), start, uploadID, timeout)
 			if err != nil {
 				return err
+			}
+			if uploadID != "" {
+				if report.Outcome == nil {
+					report.Outcome = &misex.UploadOutcome{UploadID: uploadID, State: "unknown", Result: "unknown"}
+				}
+				if report.Outcome.Result == "unknown" {
+					report.warn("outcome", "outcome_unknown", "Could not verify the original upload outcome.")
+				}
 			}
 			if report.Git.Revision != "" {
 				app.Printer.Verbosef("Saved revision: %s", report.Git.Revision)
@@ -82,11 +94,12 @@ func newStatusCommand(app *App) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&dir, "dir", "", "Path inside your website workspace")
+	cmd.Flags().StringVar(&uploadID, "upload", "", "Check the original outcome of a managed upload by UUID")
 	cmd.Flags().DurationVar(&timeout, "timeout", misex.DefaultTaskTimeout, "Maximum time for each status check")
 	return cmd
 }
 
-func (a *App) inspectStatus(ctx context.Context, start string, timeout time.Duration) (*statusReport, error) {
+func (a *App) inspectStatus(ctx context.Context, start, uploadID string, timeout time.Duration) (*statusReport, error) {
 	bs := a.newBootstrapper()
 	tools := bs.ExistingTools(ctx)
 	if tools.GitPath == "" {
@@ -126,14 +139,9 @@ func (a *App) inspectStatus(ctx context.Context, start string, timeout time.Dura
 		r.warn("git", "comparison_unavailable", "There is no known online revision to compare with your local work.")
 	}
 	r.readAccount(s.Origin, env)
-	if tools.MisePath == "" {
-		r.warn("local_preview", "mise_missing", "The tool needed to check Local Preview is missing.")
-		r.warn("remote", "mise_missing", "The tool needed to check the hosted website is missing.")
-		return r, nil
-	}
-	m := misex.New(misex.Options{Runner: a.Runner, Printer: a.Printer, MisePath: tools.MisePath, Env: env})
-	if err := m.CheckStatusTrust(ctx, root, timeout); err != nil {
-		code, reason := misex.CodeMiseTrustFailed, "The website configuration could not be verified as trusted."
+	contract, err := misex.ReadContract(root)
+	if err != nil {
+		code, reason := misex.CodeMiseTasksFailed, "The website task configuration is invalid."
 		if errors.Is(err, misex.ErrMissingMiseTOML) {
 			code, reason = misex.CodeMissingMiseTOML, "The website configuration is missing."
 		}
@@ -141,7 +149,29 @@ func (a *App) inspectStatus(ctx context.Context, start string, timeout time.Dura
 		r.warn("remote", code, reason+" Hosted website status is unavailable.")
 		return r, nil
 	}
-	r.inspectTasks(ctx, m, root, timeout)
+	if uploadID != "" && !contract.Managed {
+		return nil, NewError("upload_unsupported", "Only a managed website can check an upload with --upload.")
+	}
+	if tools.MisePath == "" {
+		r.warn("local_preview", "mise_missing", "The tool needed to check Local Preview is missing.")
+		r.warn("remote", "mise_missing", "The tool needed to check the hosted website is missing.")
+		return r, nil
+	}
+	m := misex.New(misex.Options{Runner: a.Runner, Printer: a.Printer, MisePath: tools.MisePath, Env: env})
+	if err := m.CheckStatusTrust(ctx, root, timeout); err != nil {
+		const reason = "The website configuration could not be verified as trusted."
+		r.warn("local_preview", misex.CodeMiseTrustFailed, reason+" Local Preview status is unavailable.")
+		r.warn("remote", misex.CodeMiseTrustFailed, reason+" Hosted website status is unavailable.")
+		return r, nil
+	}
+	local, err := m.RunLocalStatus(ctx, root, timeout)
+	if err != nil {
+		r.taskFailure("local_preview", "Local Preview", err)
+	} else {
+		r.LocalPreview = &local
+	}
+	manager := auth.New(auth.Options{Runner: a.Runner, Printer: a.Printer, GOOS: a.GOOS, Env: env})
+	r.recordRemote(remoteStatus(ctx, g, m, manager, root, s, contract, uploadID, timeout))
 	return r, nil
 }
 
@@ -170,15 +200,7 @@ func (r *statusReport) readAccount(origin string, env []string) {
 	}
 }
 
-func (r *statusReport) inspectTasks(ctx context.Context, m *misex.Client, root string, timeout time.Duration) {
-	local, err := m.RunLocalStatus(ctx, root, timeout)
-	if err != nil {
-		r.taskFailure("local_preview", "Local Preview", err)
-	} else {
-		r.LocalPreview = &local
-	}
-
-	remote, err := m.RunRemoteStatus(ctx, root, timeout)
+func (r *statusReport) recordRemote(remote misex.RemoteStatusResult, err error) {
 	if err != nil {
 		r.taskFailure("remote", "Shared Preview and Live Website", err)
 		return
@@ -186,7 +208,7 @@ func (r *statusReport) inspectTasks(ctx context.Context, m *misex.Client, root s
 	for _, message := range remote.Warnings {
 		r.warn("remote", "remote_warning", message)
 	}
-	r.SharedPreview, r.LiveWebsite = remote.SharedPreview, remote.LiveWebsite
+	r.SharedPreview, r.LiveWebsite, r.Outcome = remote.SharedPreview, remote.LiveWebsite, remote.Outcome
 	if r.SharedPreview != nil {
 		r.checkDeployment("shared_preview", "Shared Preview", r.SharedPreview)
 	}
@@ -198,6 +220,11 @@ func (r *statusReport) inspectTasks(ctx context.Context, m *misex.Client, root s
 func (r *statusReport) taskFailure(section, name string, err error) {
 	if errors.Is(err, context.DeadlineExceeded) {
 		r.warn(section, "status_timeout", name+" status check timed out.")
+		return
+	}
+	var cliErr *CLIError
+	if errors.As(err, &cliErr) {
+		r.warn(section, cliErr.Code, cliErr.Message)
 		return
 	}
 	r.warn(section, misex.CodeStatusFailed, "Could not check "+name+" status.")
@@ -241,6 +268,19 @@ func (r *statusReport) print(p *output.Printer) {
 	p.Linef("Local Preview: %s", local)
 	p.Linef("Shared Preview: %s", hostedStatus(r.SharedPreview, "shared"))
 	p.Linef("Live Website: %s", hostedStatus(r.LiveWebsite, "published"))
+	if o := r.Outcome; o != nil {
+		summary := o.Result
+		if o.State != o.Result {
+			summary += " (" + o.State + ")"
+		}
+		p.Linef("Original upload %s: %s", o.UploadID, summary)
+		if o.Branch != "" {
+			p.Linef("Original version: %s", o.Branch)
+		}
+		if o.OperationID != nil {
+			p.Linef("Operation: %s", *o.OperationID)
+		}
+	}
 	for _, w := range r.Warnings {
 		switch {
 		case w.Code == "remote_warning":

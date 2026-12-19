@@ -6,10 +6,13 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/reidransom/pfly-cli/internal/gitx"
 	"github.com/reidransom/pfly-cli/internal/misex"
 )
 
@@ -31,12 +34,14 @@ func (s *stubGit) RemoteHead(ctx context.Context, dir, branch string) (string, b
 	return strings.Repeat("a", 40), true, nil
 }
 
+func (s *stubGit) Snapshot(_ context.Context, _ string) (gitx.Snapshot, error) {
+	return gitx.Snapshot{Branch: "design"}, nil
+}
+
 type stubMise struct {
-	miseTOML       string
 	checkErr       error
 	prepareErr     error
 	tasks          []string
-	listErr        error
 	previewRes     misex.PreviewResult
 	previewErr     error
 	localStatusRes misex.LocalPreviewStatus
@@ -51,23 +56,12 @@ func (s *stubMise) CheckRootMiseTOML(repoRoot string) (string, error) {
 	if s.checkErr != nil {
 		return "", s.checkErr
 	}
-	if s.miseTOML != "" {
-		return s.miseTOML, nil
-	}
 	return repoRoot + "/mise.toml", nil
 }
 
 func (s *stubMise) PrepareWorkspace(_ context.Context, repoRoot string) error {
 	s.callSequence = append(s.callSequence, "prepare:"+repoRoot)
 	return s.prepareErr
-}
-
-func (s *stubMise) ListTasks(_ context.Context, repoRoot string) ([]string, error) {
-	s.callSequence = append(s.callSequence, "list_tasks:"+repoRoot)
-	if s.listErr != nil {
-		return nil, s.listErr
-	}
-	return s.tasks, nil
 }
 
 func (s *stubMise) RunPreview(_ context.Context, repoRoot string, _ time.Duration) (misex.PreviewResult, error) {
@@ -86,12 +80,31 @@ func (s *stubMise) RunLocalStatus(_ context.Context, repoRoot string, _ time.Dur
 	return s.localStatusRes, nil
 }
 
-func (s *stubMise) RunRemoteStatus(_ context.Context, repoRoot string, _ time.Duration) (misex.RemoteStatusResult, error) {
+func (s *stubMise) remoteStatus(_ context.Context, repoRoot string, snapshot gitx.Snapshot, contract misex.Contract, _ time.Duration) (misex.RemoteStatusResult, error) {
+	if snapshot.Branch != "design" || contract.Fingerprint == "" {
+		return misex.RemoteStatusResult{}, errors.New("missing original snapshot or contract")
+	}
 	s.callSequence = append(s.callSequence, "run_remote_status:"+repoRoot)
 	if s.remoteErr != nil {
 		return misex.RemoteStatusResult{}, s.remoteErr
 	}
 	return s.remoteRes, nil
+}
+
+func testDoctor(t *testing.T, opts Options) *Doctor {
+	t.Helper()
+	g := opts.Git.(*stubGit)
+	m := opts.Mise.(*stubMise)
+	g.root = t.TempDir()
+	config := "[tasks]\n"
+	for _, task := range m.tasks {
+		config += task + " = 'true'\n"
+	}
+	if err := os.WriteFile(filepath.Join(g.root, "mise.toml"), []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	opts.RemoteStatus = m.remoteStatus
+	return New(opts)
 }
 
 func TestDoctorRun_AllChecksPassWithRealHTTPServer(t *testing.T) {
@@ -101,7 +114,7 @@ func TestDoctorRun_AllChecksPassWithRealHTTPServer(t *testing.T) {
 	defer srv.Close()
 
 	deployed := true
-	gitStub := &stubGit{root: "/tmp/site"}
+	gitStub := &stubGit{}
 	miseStub := &stubMise{
 		tasks:          []string{"preview", "local-status", "remote-status", "deploy"},
 		previewRes:     misex.PreviewResult{URL: srv.URL},
@@ -116,7 +129,7 @@ func TestDoctorRun_AllChecksPassWithRealHTTPServer(t *testing.T) {
 		},
 	}
 
-	doc := New(Options{
+	doc := testDoctor(t, Options{
 		Git:  gitStub,
 		Mise: miseStub,
 	})
@@ -125,8 +138,8 @@ func TestDoctorRun_AllChecksPassWithRealHTTPServer(t *testing.T) {
 	if !report.OK {
 		t.Fatalf("expected OK=true, got report: %+v", report)
 	}
-	if report.RepoRoot != "/tmp/site" {
-		t.Fatalf("RepoRoot = %q, want /tmp/site", report.RepoRoot)
+	if report.RepoRoot != gitStub.root {
+		t.Fatalf("RepoRoot = %q, want %q", report.RepoRoot, gitStub.root)
 	}
 	if report.LocalPreviewURL != srv.URL {
 		t.Fatalf("LocalPreviewURL = %q, want %q", report.LocalPreviewURL, srv.URL)
@@ -136,8 +149,8 @@ func TestDoctorRun_AllChecksPassWithRealHTTPServer(t *testing.T) {
 		CheckGitRepo,
 		CheckRemoteMain,
 		CheckMiseTOML,
-		CheckMiseInstall,
 		CheckRequiredTasks,
+		CheckMiseInstall,
 		CheckTaskPreview,
 		CheckTaskLocalStatus,
 		CheckTaskRemoteStatus,
@@ -159,12 +172,11 @@ func TestDoctorRun_AllChecksPassWithRealHTTPServer(t *testing.T) {
 	}
 
 	wantCalls := []string{
-		"check_toml:/tmp/site",
-		"prepare:/tmp/site",
-		"list_tasks:/tmp/site",
-		"run_preview:/tmp/site",
-		"run_local_status:/tmp/site",
-		"run_remote_status:/tmp/site",
+		"check_toml:" + gitStub.root,
+		"prepare:" + gitStub.root,
+		"run_preview:" + gitStub.root,
+		"run_local_status:" + gitStub.root,
+		"run_remote_status:" + gitStub.root,
 	}
 	if strings.Join(miseStub.callSequence, ",") != strings.Join(wantCalls, ",") {
 		t.Fatalf("mise calls = %v, want %v", miseStub.callSequence, wantCalls)
@@ -174,7 +186,7 @@ func TestDoctorRun_AllChecksPassWithRealHTTPServer(t *testing.T) {
 func TestDoctorRun_PrerequisiteFailuresStopCascading(t *testing.T) {
 	t.Run("git_repo failure stops immediately", func(t *testing.T) {
 		miseStub := &stubMise{}
-		doc := New(Options{
+		doc := testDoctor(t, Options{
 			Git:  &stubGit{err: errors.New("not a git repository")},
 			Mise: miseStub,
 		})
@@ -196,8 +208,8 @@ func TestDoctorRun_PrerequisiteFailuresStopCascading(t *testing.T) {
 
 	t.Run("mise_toml failure stops before install", func(t *testing.T) {
 		miseStub := &stubMise{checkErr: misex.ErrMissingMiseTOML}
-		doc := New(Options{
-			Git:  &stubGit{root: "/tmp/site"},
+		doc := testDoctor(t, Options{
+			Git:  &stubGit{},
 			Mise: miseStub,
 		})
 
@@ -219,10 +231,10 @@ func TestDoctorRun_PrerequisiteFailuresStopCascading(t *testing.T) {
 		}
 	})
 
-	t.Run("mise_install failure stops before listing tasks", func(t *testing.T) {
-		miseStub := &stubMise{prepareErr: errors.New("install failed Authorization: Bearer secret123")}
-		doc := New(Options{
-			Git:  &stubGit{root: "/tmp/site"},
+	t.Run("mise_install failure stops before running tasks", func(t *testing.T) {
+		miseStub := &stubMise{tasks: []string{"preview", "local-status", "remote-status", "deploy"}, prepareErr: errors.New("install failed Authorization: Bearer secret123")}
+		doc := testDoctor(t, Options{
+			Git:  &stubGit{},
 			Mise: miseStub,
 		})
 
@@ -230,95 +242,39 @@ func TestDoctorRun_PrerequisiteFailuresStopCascading(t *testing.T) {
 		if report.OK {
 			t.Fatal("expected OK=false")
 		}
-		if len(report.Checks) != 4 {
-			t.Fatalf("expected 4 checks, got %+v", report.Checks)
+		if len(report.Checks) != 5 {
+			t.Fatalf("expected 5 checks, got %+v", report.Checks)
 		}
-		if report.Checks[3].Name != CheckMiseInstall || report.Checks[3].Passed {
-			t.Fatalf("unexpected check[3]: %+v", report.Checks[3])
+		if report.Checks[4].Name != CheckMiseInstall || report.Checks[4].Passed {
+			t.Fatalf("unexpected check[4]: %+v", report.Checks[4])
 		}
-		if strings.Contains(report.Checks[3].Message, "secret123") {
-			t.Errorf("secret leaked in message: %q", report.Checks[3].Message)
+		if strings.Contains(report.Checks[4].Message, "secret123") {
+			t.Errorf("secret leaked in message: %q", report.Checks[4].Message)
 		}
-		if report.Checks[3].Hint == "" {
+		if report.Checks[4].Hint == "" {
 			t.Error("expected hint for mise_install failure")
-		}
-	})
-
-	t.Run("required_tasks list error stops cleanly", func(t *testing.T) {
-		miseStub := &stubMise{listErr: errors.New("mise tasks crashed")}
-		doc := New(Options{
-			Git:  &stubGit{root: "/tmp/site"},
-			Mise: miseStub,
-		})
-
-		report := doc.Run(context.Background(), "/tmp/site", 5*time.Second)
-		if report.OK {
-			t.Fatal("expected OK=false")
-		}
-		if len(report.Checks) != 5 || report.Checks[4].Name != CheckRequiredTasks || report.Checks[4].Passed {
-			t.Fatalf("unexpected checks: %+v", report.Checks)
 		}
 	})
 }
 
 func TestDoctorRun_MissingTasksAndTaskContractFailures(t *testing.T) {
-	t.Run("missing deploy task fails required_tasks while still validating preview and status tasks", func(t *testing.T) {
-		miseStub := &stubMise{
-			tasks:          []string{"preview", "local-status", "remote-status"},
-			previewRes:     misex.PreviewResult{URL: "http://127.0.0.1:4000"},
-			localStatusRes: misex.LocalPreviewStatus{Running: true, URL: "http://127.0.0.1:4000"},
-		}
-		doc := New(Options{
-			Git:         &stubGit{root: "/tmp/site"},
-			Mise:        miseStub,
-			IsReachable: func(context.Context, string, time.Duration) bool { return true },
-		})
-
-		report := doc.Run(context.Background(), "/tmp/site", 5*time.Second)
-		if report.OK {
-			t.Fatal("expected OK=false when deploy task is missing")
-		}
-		byName := checksByName(report.Checks)
-		if byName[CheckRequiredTasks].Passed {
-			t.Fatal("expected required_tasks to fail")
-		}
-		if !strings.Contains(byName[CheckRequiredTasks].Hint, "[tasks.deploy]") {
-			t.Errorf("expected hint mentioning [tasks.deploy], got %q", byName[CheckRequiredTasks].Hint)
-		}
-		if !byName[CheckTaskPreview].Passed || !byName[CheckTaskLocalStatus].Passed || !byName[CheckTaskRemoteStatus].Passed {
-			t.Errorf("expected preview, local-status, and remote-status checks to still run and pass: %+v", report.Checks)
-		}
-	})
-
-	t.Run("missing remote-status task fails required_tasks and task_remote_status without running it", func(t *testing.T) {
-		miseStub := &stubMise{
-			tasks:          []string{"preview", "local-status", "deploy"},
-			previewRes:     misex.PreviewResult{URL: "http://127.0.0.1:4000"},
-			localStatusRes: misex.LocalPreviewStatus{Running: true, URL: "http://127.0.0.1:4000"},
-		}
-		doc := New(Options{
-			Git:         &stubGit{root: "/tmp/site"},
-			Mise:        miseStub,
-			IsReachable: func(context.Context, string, time.Duration) bool { return true },
-		})
-
-		report := doc.Run(context.Background(), "/tmp/site", 5*time.Second)
-		if report.OK {
-			t.Fatal("expected OK=false when remote-status task is missing")
-		}
-		byName := checksByName(report.Checks)
-		if byName[CheckRequiredTasks].Passed || !strings.Contains(byName[CheckRequiredTasks].Hint, "[tasks.remote-status]") {
-			t.Errorf("unexpected required_tasks check: %+v", byName[CheckRequiredTasks])
-		}
-		if byName[CheckTaskRemoteStatus].Passed || !strings.Contains(byName[CheckTaskRemoteStatus].Hint, "[tasks.remote-status]") {
-			t.Errorf("unexpected task_remote_status check: %+v", byName[CheckTaskRemoteStatus])
-		}
-		for _, call := range miseStub.callSequence {
-			if strings.HasPrefix(call, "run_remote_status:") {
-				t.Fatalf("expected RunRemoteStatus not to be called when remote-status is missing, calls=%v", miseStub.callSequence)
+	for _, missing := range []string{"preview", "local-status", "remote-status", "deploy"} {
+		t.Run("missing "+missing+" stops before preparation", func(t *testing.T) {
+			mise := &stubMise{}
+			for _, task := range []string{"preview", "local-status", "remote-status", "deploy"} {
+				if task != missing {
+					mise.tasks = append(mise.tasks, task)
+				}
 			}
-		}
-	})
+			doc := testDoctor(t, Options{Git: &stubGit{}, Mise: mise})
+			report := doc.Run(t.Context(), "/tmp/site", 5*time.Second)
+			check := checksByName(report.Checks)[CheckRequiredTasks]
+			if report.OK || check.Passed || !strings.Contains(check.Hint, "[tasks."+missing+"]") ||
+				len(report.Checks) != 4 || len(mise.callSequence) != 1 {
+				t.Fatalf("unexpected checks or task execution: %+v %v", report.Checks, mise.callSequence)
+			}
+		})
+	}
 
 	t.Run("unreachable preview URL fails task_preview with real closed port", func(t *testing.T) {
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -333,8 +289,8 @@ func TestDoctorRun_MissingTasksAndTaskContractFailures(t *testing.T) {
 			previewRes:     misex.PreviewResult{URL: "http://" + closedAddr},
 			localStatusRes: misex.LocalPreviewStatus{Running: true, URL: "http://" + closedAddr},
 		}
-		doc := New(Options{
-			Git:  &stubGit{root: "/tmp/site"},
+		doc := testDoctor(t, Options{
+			Git:  &stubGit{},
 			Mise: miseStub,
 		})
 
@@ -360,8 +316,8 @@ func TestDoctorRun_MissingTasksAndTaskContractFailures(t *testing.T) {
 			previewRes:     misex.PreviewResult{URL: "http://127.0.0.1:4000"},
 			localStatusRes: misex.LocalPreviewStatus{Running: false},
 		}
-		doc := New(Options{
-			Git:         &stubGit{root: "/tmp/site"},
+		doc := testDoctor(t, Options{
+			Git:         &stubGit{},
 			Mise:        miseStub,
 			IsReachable: func(context.Context, string, time.Duration) bool { return true },
 		})
@@ -388,8 +344,8 @@ func TestDoctorRun_MissingTasksAndTaskContractFailures(t *testing.T) {
 			previewRes:     misex.PreviewResult{URL: "http://127.0.0.1:4000"},
 			localStatusErr: &misex.Error{Code: misex.CodeStatusFailed, Message: "Could not inspect Local Preview status.", Details: "local-status task did not return a valid JSON object on stdout"},
 		}
-		doc := New(Options{
-			Git:         &stubGit{root: "/tmp/site"},
+		doc := testDoctor(t, Options{
+			Git:         &stubGit{},
 			Mise:        miseStub,
 			IsReachable: func(context.Context, string, time.Duration) bool { return true },
 		})
@@ -411,8 +367,8 @@ func TestDoctorRun_MissingTasksAndTaskContractFailures(t *testing.T) {
 			localStatusRes: misex.LocalPreviewStatus{Running: true, URL: "http://127.0.0.1:4000"},
 			remoteErr:      &misex.Error{Code: misex.CodeStatusFailed, Message: "Could not inspect remote website status.", Details: "remote-status task did not return a valid JSON object on stdout"},
 		}
-		doc := New(Options{
-			Git:         &stubGit{root: "/tmp/site"},
+		doc := testDoctor(t, Options{
+			Git:         &stubGit{},
 			Mise:        miseStub,
 			IsReachable: func(context.Context, string, time.Duration) bool { return true },
 		})

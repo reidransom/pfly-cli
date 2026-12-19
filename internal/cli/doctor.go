@@ -1,11 +1,15 @@
 package cli
 
 import (
+	"context"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/reidransom/pfly-cli/internal/auth"
 	"github.com/reidransom/pfly-cli/internal/doctor"
+	"github.com/reidransom/pfly-cli/internal/execx"
+	"github.com/reidransom/pfly-cli/internal/gitx"
 	"github.com/reidransom/pfly-cli/internal/misex"
 	"github.com/reidransom/pfly-cli/internal/output"
 )
@@ -41,19 +45,21 @@ func newDoctorCommand(app *App) *cobra.Command {
 					WithDetails(err.Error())
 			}
 
-			effEnv := bs.EffectiveEnv()
+			effEnv := execx.MergeEnv(bs.EffectiveEnv(), "GIT_TERMINAL_PROMPT=0", "R2WARE_GIT_NO_BROWSER=1")
 			targetDir, err := app.resolveDir(dirFlag)
 			if err != nil {
 				return WrapError("workspace_error", "Could not determine the repository folder.", err).
 					WithDetails(err.Error())
 			}
 
+			g := gitx.New(gitx.Options{Runner: app.Runner, Printer: app.Printer, GitPath: baseTools.GitPath, Env: effEnv})
+			m := misex.New(misex.Options{Runner: app.Runner, Printer: app.Printer, MisePath: baseTools.MisePath, Env: effEnv})
+			manager := auth.New(auth.Options{Runner: app.Runner, Printer: app.Printer, GOOS: app.GOOS, Env: effEnv})
 			doc := doctor.New(doctor.Options{
-				Runner:   app.Runner,
-				Printer:  app.Printer,
-				GitPath:  baseTools.GitPath,
-				MisePath: baseTools.MisePath,
-				Env:      effEnv,
+				Git: g, Mise: m,
+				RemoteStatus: func(ctx context.Context, root string, snapshot gitx.Snapshot, contract misex.Contract, timeout time.Duration) (misex.RemoteStatusResult, error) {
+					return remoteStatus(ctx, g, m, manager, root, snapshot, contract, "", timeout)
+				},
 			})
 			report := doc.Run(ctx, targetDir, timeout)
 
