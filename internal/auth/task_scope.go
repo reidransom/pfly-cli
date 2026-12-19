@@ -64,7 +64,18 @@ func httpsHostname(raw string) string {
 	return host
 }
 
-func validTaskRevision(branch, revision string) bool {
+// ValidHTTPSOrigin checks a canonical public HTTPS origin without a trailing slash.
+func ValidHTTPSOrigin(origin string) bool {
+	return httpsHostname(origin) != ""
+}
+
+// ValidTaskID checks a canonical UUIDv4 for a grant, upload or publication.
+func ValidTaskID(id string) bool {
+	return publishID.MatchString(id)
+}
+
+// ValidTaskRevision checks the literal branch and object ID of a deployment.
+func ValidTaskRevision(branch, revision string) bool {
 	return branch != "live" && taskBranch.MatchString(branch) &&
 		taskRevision.MatchString(revision) && strings.Trim(revision, "0") != ""
 }
@@ -77,11 +88,11 @@ func (req TaskRequest) maxLifetime() time.Duration {
 	switch req.Task {
 	case "remote-status":
 		if req.Branch == "" && req.Revision == "" && req.Environment == "" &&
-			req.TargetURL == "" && req.IntentID == "" && (req.UploadID == "" || publishID.MatchString(req.UploadID)) {
+			req.TargetURL == "" && req.IntentID == "" && (req.UploadID == "" || ValidTaskID(req.UploadID)) {
 			return 30 * time.Second
 		}
 	case "deploy":
-		if req.UploadID != "" || !validTaskRevision(req.Branch, req.Revision) {
+		if req.UploadID != "" || !ValidTaskRevision(req.Branch, req.Revision) {
 			return 0
 		}
 		switch req.Environment {
@@ -90,8 +101,8 @@ func (req TaskRequest) maxLifetime() time.Duration {
 				return 10 * time.Minute
 			}
 		case "live":
-			if req.Branch == "main" && httpsHostname(req.TargetURL) != "" &&
-				(req.IntentID == "" || publishID.MatchString(req.IntentID)) {
+			if req.Branch == "main" && ValidHTTPSOrigin(req.TargetURL) &&
+				(req.IntentID == "" || ValidTaskID(req.IntentID)) {
 				return 10 * time.Minute
 			}
 		}

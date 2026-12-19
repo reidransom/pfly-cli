@@ -68,8 +68,8 @@ func (m *Manager) TaskToken(ctx context.Context, origin string, req TaskRequest)
 
 // ConfirmTask asks the helper to confirm exactly one verified transfer.
 func (m *Manager) ConfirmTask(ctx context.Context, origin string, req TaskConfirmation) error {
-	if !ValidRepositoryPath(req.RepositoryPath) || !validTaskRevision(req.Branch, req.Revision) ||
-		!publishID.MatchString(req.GrantID) || !publishID.MatchString(req.UploadID) {
+	if !ValidRepositoryPath(req.RepositoryPath) || !ValidTaskRevision(req.Branch, req.Revision) ||
+		!ValidTaskID(req.GrantID) || !ValidTaskID(req.UploadID) {
 		return errTaskRequest
 	}
 	raw, err := m.taskExchange(ctx, origin, "confirm-task", req)
@@ -146,14 +146,15 @@ func parseTaskGrant(raw string, now time.Time, maxLifetime time.Duration) (TaskG
 	}
 	end, err := d.Token()
 	if err != nil || end != json.Delim('}') || len(fields) != 0 || d.Decode(new(any)) != io.EOF ||
-		!publishID.MatchString(grant.GrantID) || !validTaskToken(grant.Token) ||
+		!ValidTaskID(grant.GrantID) || !ValidTaskToken(grant.Token) ||
 		grant.ExpiresAt <= now.Unix() || grant.ExpiresAt > now.Add(maxLifetime).Unix() {
 		return TaskGrant{}, ErrTaskUnknown
 	}
 	return grant, nil
 }
 
-func validTaskToken(token string) bool {
+// ValidTaskToken accepts an opaque task bearer and rejects known Git credentials.
+func ValidTaskToken(token string) bool {
 	if len(token) == 0 || len(token) > 4096 {
 		return false
 	}
