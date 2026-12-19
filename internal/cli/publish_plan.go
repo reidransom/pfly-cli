@@ -19,6 +19,7 @@ type publishPlan struct {
 	TargetBranch string `json:"target_branch"`
 	TargetURL    string `json:"target_url"`
 
+	contract    misex.Contract
 	destination string
 	dash        gitx.RepoTarget
 	source      gitx.Snapshot // Original checkout and local main for safe application and recovery.
@@ -35,6 +36,9 @@ func (a *App) reviewPublish(ctx context.Context, w *lockedWorkspace, r *deployme
 	if confirm {
 		var err error
 		pending, err = w.takePendingPublish(ctx)
+		if err == nil {
+			err = w.checkReview(ctx, pending)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -93,14 +97,14 @@ func (w *lockedWorkspace) savePendingChanges(ctx context.Context, r *deploymentR
 	if err := w.git.CheckMainAvailable(ctx, w.root); err != nil {
 		return "", err
 	}
-	dest, err := w.git.VerifyDestination(ctx, w.root, start)
+	dest, _, err := w.bind(ctx, start)
 	if err != nil {
 		return "", err
 	}
-	if _, err := dashPublishTarget(dest); err != nil {
+	if err := w.prepareDeploy(ctx); err != nil {
 		return "", err
 	}
-	if err := w.prepareDeploy(ctx); err != nil {
+	if _, _, err := w.bind(ctx, start); err != nil {
 		return "", err
 	}
 	saved, created, err := w.git.SaveWorkingVersion(ctx, w.root, start, message)
@@ -140,11 +144,7 @@ func (w *lockedWorkspace) planPublishWithPrepared(ctx context.Context, r *deploy
 	if err := w.git.CheckMainAvailable(ctx, w.root); err != nil {
 		return nil, err
 	}
-	dest, err := w.git.VerifyDestination(ctx, w.root, s)
-	if err != nil {
-		return nil, err
-	}
-	dash, err := dashPublishTarget(dest)
+	dest, dash, err := w.bind(ctx, s)
 	if err != nil {
 		return nil, err
 	}
@@ -190,17 +190,20 @@ func (w *lockedWorkspace) planPublishWithPrepared(ctx context.Context, r *deploy
 	if _, err := w.git.VerifyDestination(ctx, w.root, s); err != nil {
 		return nil, err
 	}
-	status, err := w.mise.RunRemoteStatus(ctx, w.root, misex.DefaultTaskTimeout)
+	if err := w.verifyContract(); err != nil {
+		return nil, err
+	}
+	status, err := remoteStatus(ctx, w.git, w.mise, w.manager, w.root, s, w.contract, "", misex.DefaultTaskTimeout)
 	target := liveTarget(status)
 	token, _ := execx.EnvValue(w.env, "DASH_API_TOKEN")
-	if err != nil || target == "" || output.RedactWithSecrets(target, token) != target {
+	if err != nil || target == "" || w.contract.Managed && !misex.ValidManagedURL(target) || output.RedactWithSecrets(target, token) != target {
 		// Do not repeat raw status output, which could include credentials.
 		return nil, WrapError("live_target_unavailable", "Could not verify the Live Website address. Check pfly status before publishing.", err)
 	}
 
 	p := &publishPlan{
 		SourceBranch: s.Branch, Revision: s.Revision, Subject: output.RedactWithSecrets(subject, token),
-		BaseRevision: heads.Main, TargetBranch: gitx.DefaultLiveBranch, TargetURL: target, source: s, dash: dash, destination: dest,
+		BaseRevision: heads.Main, TargetBranch: gitx.DefaultLiveBranch, TargetURL: target, source: s, dash: dash, destination: dest, contract: w.contract,
 	}
 	if approved != nil && approved.TargetURL != target {
 		return nil, approvalStale()
@@ -225,7 +228,7 @@ func (w *lockedWorkspace) planPublishWithPrepared(ctx context.Context, r *deploy
 	if err := current.RequireWorkingBranch(true); err != nil {
 		return nil, err
 	}
-	finalDest, err := w.git.VerifyDestination(ctx, w.root, current)
+	finalDest, _, err := w.bind(ctx, current)
 	if err != nil {
 		return nil, err
 	}

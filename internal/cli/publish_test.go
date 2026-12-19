@@ -17,7 +17,7 @@ import (
 func publishFixture(t *testing.T) *shareFixture {
 	t.Helper()
 	f := newShareFixture(t, "draft")
-	f.write("mise.toml", `[tasks.remote-status]
+	f.write("mise.toml", baseLocalTasks+`[tasks.remote-status]
 run = '''
 echo '`+reviewStatus+`'
 '''

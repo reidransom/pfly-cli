@@ -8,6 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/reidransom/pfly-cli/internal/auth"
 	"github.com/reidransom/pfly-cli/internal/gitx"
 	"github.com/reidransom/pfly-cli/internal/misex"
 )
@@ -52,13 +53,19 @@ func (a *App) share(ctx context.Context, r *deploymentReport, dir, message strin
 	if err := start.RequireWorkingBranch(false); err != nil {
 		return err
 	}
-	if _, err := w.git.VerifyDestination(ctx, w.root, start); err != nil {
+	if _, _, err := w.bind(ctx, start); err != nil {
 		return err
+	}
+	if w.contract.Managed && !auth.ValidTaskRevision(start.Branch, start.Revision) {
+		return NewError("invalid_branch", "Choose a supported website branch before sharing.")
 	}
 	if err := w.prepareDeploy(ctx); err != nil {
 		return err
 	}
 
+	if _, _, err := w.bind(ctx, start); err != nil {
+		return err
+	}
 	saved, created, err := w.git.SaveWorkingVersion(ctx, w.root, start, message)
 	r.WorkspaceBranch, r.CommitCreated = saved.Branch, created
 	if created {
@@ -66,6 +73,9 @@ func (a *App) share(ctx context.Context, r *deploymentReport, dir, message strin
 	}
 	if err != nil {
 		r.recordSaveFailure(err, "sharing")
+		return err
+	}
+	if _, _, err := w.bind(ctx, saved); err != nil {
 		return err
 	}
 	r.Push, err = w.git.Push(ctx, w.root, saved, true)
@@ -90,7 +100,7 @@ func (a *App) share(ctx context.Context, r *deploymentReport, dir, message strin
 		return err
 	}
 
-	result, err := w.mise.RunDeploy(ctx, w.root, misex.DeployOptions{
+	result, err := w.deploy(ctx, saved, "", misex.DeployOptions{
 		Revision: saved.Revision, Branch: saved.Branch, Environment: "preview", Timeout: timeout,
 	})
 	r.recordDeploy(result, err)

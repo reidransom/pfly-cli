@@ -10,6 +10,9 @@ import (
 )
 
 type deploymentReport struct {
+	UploadID           string              `json:"upload_id,omitempty"`
+	OperationID        string              `json:"operation_id,omitempty"`
+	ManifestID         string              `json:"manifest_id,omitempty"`
 	Branch             string              `json:"branch"`
 	Revision           string              `json:"revision"`
 	CommitCreated      bool                `json:"commit_created"`
@@ -35,7 +38,7 @@ func (w *lockedWorkspace) prepareDeploy(ctx context.Context) error {
 	if err := w.mise.PrepareWorkspace(ctx, w.root); err != nil {
 		return err
 	}
-	return w.mise.CheckDeployTask(ctx, w.root)
+	return w.verifyContract()
 }
 
 func (w *lockedWorkspace) verifyDeploy(ctx context.Context, expected gitx.Snapshot) error {
@@ -51,6 +54,7 @@ func (r *deploymentReport) recordSaveFailure(err error, action string) {
 
 // Record the hosting outcome independently of Git progress and later cleanup.
 func (r *deploymentReport) recordDeploy(result misex.DeployResult, err error) {
+	r.UploadID, r.OperationID, r.ManifestID = result.UploadID, result.OperationID, result.ManifestID
 	if err != nil {
 		r.LiveWebsiteChanged = nil
 		r.Deploy = "unverified"
@@ -58,6 +62,9 @@ func (r *deploymentReport) recordDeploy(result misex.DeployResult, err error) {
 			r.Deploy = "failed"
 		}
 		r.Recovery = "Run pfly status to check the website before trying again."
+		if r.UploadID != "" {
+			r.Recovery = "Run pfly status --upload " + r.UploadID + " to check the original deployment before trying again."
+		}
 		return
 	}
 	live := result.Environment == "live"
@@ -169,6 +176,9 @@ func (r deploymentReport) render(p *output.Printer, command string, err error) e
 	}
 	if failure == nil {
 		return nil
+	}
+	if r.OperationID != "" {
+		p.Notice("Publication operation " + r.OperationID)
 	}
 	display := presentError(command, err, failure, firstNonEmpty(r.humanRecovery, r.Recovery), p.IsVerbose())
 	if err := p.Error(command, failure.Code, display.message, display.details); err != nil {

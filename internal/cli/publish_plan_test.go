@@ -18,7 +18,7 @@ const reviewStatus = `{"live_website":{"branch":"main","url":"https://LIVE.examp
 func reviewFixture(t *testing.T) (*shareFixture, *App, *lockedWorkspace) {
 	t.Helper()
 	f := newShareFixture(t, "preview")
-	f.write("mise.toml", shareConfig+`
+	f.write("mise.toml", baseDeployConfig+`
 [tasks.remote-status]
 run = 'cat "$SHARE_LOG.status"'
 `)

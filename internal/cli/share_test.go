@@ -12,7 +12,17 @@ import (
 	"github.com/reidransom/pfly-cli/internal/misex"
 )
 
-const shareConfig = `[tasks.deploy]
+const baseLocalTasks = `[tasks.preview]
+run = "true"
+[tasks.local-status]
+run = "true"
+`
+
+const shareConfig = baseDeployConfig + `
+[tasks.remote-status]
+run = "true"
+`
+const baseDeployConfig = baseLocalTasks + `[tasks.deploy]
 run = '''
 printf '%s %s %s\n' "$PFLY_BRANCH" "$PFLY_REVISION" "$PFLY_ENVIRONMENT" >> "$SHARE_LOG"
 case "$SHARE_MODE" in

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 
+	"github.com/reidransom/pfly-cli/internal/auth"
 	"github.com/reidransom/pfly-cli/internal/execx"
 	"github.com/reidransom/pfly-cli/internal/gitx"
 	"github.com/reidransom/pfly-cli/internal/misex"
@@ -11,10 +12,13 @@ import (
 
 type lockedWorkspace struct {
 	*os.File
-	root string
-	git  *gitx.Client
-	mise *misex.Client // nil if unavailable
-	env  []string
+	root        string
+	git         *gitx.Client
+	mise        *misex.Client // nil if unavailable
+	env         []string
+	manager     *auth.Manager
+	contract    misex.Contract
+	destination string
 }
 
 // lockWorkspace resolves the caller's directory and holds the repository-wide
@@ -46,6 +50,7 @@ func (a *App) lockWorkspace(ctx context.Context, dir string) (*lockedWorkspace, 
 		return nil, translateError(err, gitx.CodeGitCommand, "Could not lock the website workspace.")
 	}
 	w := &lockedWorkspace{File: lock, root: root, git: g, env: env}
+	w.manager = auth.New(auth.Options{Runner: a.Runner, Printer: a.Printer, GOOS: a.GOOS, Env: env})
 	if tools.MisePath != "" {
 		w.mise = misex.New(misex.Options{Runner: a.Runner, Printer: a.Printer, MisePath: tools.MisePath, Env: env})
 	}

@@ -25,6 +25,7 @@ func (p *publishPlan) fingerprint() string {
 	data, _ := json.Marshal([]string{
 		"pfly-publish-v1", p.source.Origin, p.destination, p.SourceBranch,
 		p.Revision, p.BaseRevision, p.TargetBranch, p.TargetURL,
+		p.contract.Repository, p.contract.Fingerprint,
 	})
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])

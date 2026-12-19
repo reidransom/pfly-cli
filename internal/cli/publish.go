@@ -55,6 +55,9 @@ func (a *App) publish(ctx context.Context, r *deploymentReport, dir, message str
 	if err != nil {
 		return err
 	}
+	if err := w.verifyContract(); err != nil {
+		return err
+	}
 	intent, err := a.approvePublish(ctx, w, p)
 	if err != nil {
 		return err
@@ -89,6 +92,9 @@ func (w *lockedWorkspace) applyPublish(ctx context.Context, r *deploymentReport,
 		return err
 	}
 
+	if _, _, err := w.bind(ctx, checkout.Live); err != nil {
+		return err
+	}
 	if p.BaseRevision != p.Revision {
 		r.Push, err = w.git.PushPublication(ctx, w.root, checkout.Live, p.destination, intent)
 		if err != nil {
@@ -105,7 +111,7 @@ func (w *lockedWorkspace) applyPublish(ctx context.Context, r *deploymentReport,
 		r.Push = gitx.PushUpToDate
 	}
 
-	result, err := w.mise.RunDeploy(ctx, w.root, misex.DeployOptions{
+	result, err := w.deploy(ctx, checkout.Live, intent, misex.DeployOptions{
 		Revision: p.Revision, Branch: p.TargetBranch, Environment: "live", Timeout: timeout,
 		TargetURL: p.TargetURL,
 	})
@@ -113,6 +119,9 @@ func (w *lockedWorkspace) applyPublish(ctx context.Context, r *deploymentReport,
 		err = NewError(misex.CodeDeployUnverified, "The published address did not match the reviewed Live Website.")
 	}
 	r.recordDeploy(result, err)
+	if intent != "" && err != nil {
+		r.Recovery += " A new publication attempt requires fresh review and approval."
+	}
 	return err
 }
 

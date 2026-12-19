@@ -989,7 +989,7 @@ printf '{"url":"https://expfly-preview.r2ware.app","branch":"preview","environme
 	if docErr != "" {
 		t.Errorf("pfly doctor unexpected stderr:\n%s", docErr)
 	}
-	expectedChecks := []string{"git_repo", "remote_main", "mise_toml", "mise_install", "required_tasks", "task_preview", "task_local_status", "task_remote_status"}
+	expectedChecks := []string{"git_repo", "remote_main", "mise_toml", "required_tasks", "mise_install", "task_preview", "task_local_status", "task_remote_status"}
 	for _, checkName := range expectedChecks {
 		if !strings.Contains(docOut, "✓ "+checkName+":") {
 			t.Errorf("pfly doctor stdout missing passing check %q:\n%s", checkName, docOut)
@@ -1087,7 +1087,7 @@ run = "echo deploy"
 
 	badOut, badErr, badCode := runPfly(t, env, badDir, "doctor", "--timeout", "10s")
 	if badCode != 1 || badErr != "" || !strings.Contains(badOut, "✗ required_tasks:") ||
-		!strings.Contains(badOut, "Hint: Define [tasks.local-status], [tasks.remote-status] in root mise.toml.") {
+		!strings.Contains(badOut, "Hint: Define [tasks.preview], [tasks.local-status] and [tasks.remote-status] in root mise.toml.") {
 		t.Fatalf("missing doctor remediation: exit %d stdout=%q stderr=%q", badCode, badOut, badErr)
 	}
 

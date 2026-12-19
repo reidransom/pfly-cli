@@ -43,6 +43,9 @@ type approvalRunner struct {
 	plan                                     *publishPlan
 	cancel                                   context.CancelFunc
 	approvals, switches, pushes, deployments int
+	deployGrants, confirmations              int
+	phases                                   []string
+	share                                    bool
 }
 
 func (r *approvalRunner) LookPath(name string) (string, error) {
@@ -70,9 +73,27 @@ func (r *approvalRunner) Run(ctx context.Context, spec execx.Spec) (execx.Result
 			}
 		}
 	}
+	phase := ""
+	for _, task := range []string{"deploy-prepare", "deploy-build", "deploy-upload", "deploy-finalize"} {
+		if slices.Contains(args, task) {
+			phase = task
+			r.phases = append(r.phases, task)
+			if r.plan != nil {
+				wantURL = r.plan.TargetURL
+			}
+			if r.deployGrants != 1 || (task == "deploy-finalize" && r.confirmations != 1) {
+				t.Fatal("out of order phase")
+			}
+			if task == "deploy-finalize" {
+				r.deployments++
+			}
+		}
+	}
 	if slices.Contains(args, "deploy") {
 		r.deployments++
-		wantURL = r.plan.TargetURL
+		if r.plan != nil {
+			wantURL = r.plan.TargetURL
+		}
 		if r.intent != "" && strings.Contains(strings.Join(env, "\n"), r.intent) {
 			t.Fatal("approval leaked to deployment environment")
 		}
@@ -83,6 +104,9 @@ func (r *approvalRunner) Run(ctx context.Context, spec execx.Spec) (execx.Result
 		}
 	}
 	if spec.Name == "/bin/helper" {
+		if args[0] != "approve-publish" {
+			return r.taskRequest(spec)
+		}
 		r.approvals++
 		if r.plan == nil || r.mode == "ordinary" || r.switches != 0 || r.pushes != 0 || r.deployments != 0 {
 			t.Fatal("helper called out of order")
@@ -120,6 +144,9 @@ func (r *approvalRunner) Run(ctx context.Context, spec execx.Spec) (execx.Result
 		}
 	}
 	res, err := r.Runner.Run(ctx, spec)
+	if phase != "" {
+		r.afterPhase(phase, &res)
+	}
 	if err == nil && r.mode != "ordinary" && slices.Contains(args, "get-url") {
 		res.Stdout = dashSite + "\n"
 		if r.mode == "destination" {
@@ -140,13 +167,17 @@ func (r *approvalRunner) run(flags ...string) (int, string, string) {
 	defer cancel()
 	r.cancel = cancel
 	root.SetContext(ctx)
-	args := append([]string{"publish"}, flags...)
+	command := "publish"
+	if r.share {
+		command = "share"
+	}
+	args := append([]string{command}, flags...)
 	if r.plan != nil {
 		args = append(args, "--confirm")
 	}
 	code := ExecuteCommand(root, a, args)
 	output := out.String() + diag.String() + r.f.git("config", "--list")
-	for _, secret := range []string{firstID, retryID, "secret-example", "X-R2ware-Publish-Intent", "repository_path", "team.r2ware.dev/git/site"} {
+	for _, secret := range []string{firstID, retryID, managedGrant, managedToken, "secret-example", "X-R2ware-Publish-Intent", "repository_path", "team.r2ware.dev/git/site"} {
 		if strings.Contains(output, secret) {
 			t.Fatal("unexpected approval material in output or config")
 		}
@@ -168,7 +199,7 @@ func (r *approvalRunner) publish(want string) deploymentReport {
 func TestPublishApprovalErrors(t *testing.T) {
 	for _, tc := range []struct{ mode, code, message, technical string }{
 		{"destination", "push_destination_mismatch", "This workspace's online address is not configured for publishing. Ask the developer to check the website setup.",
-			"Ask the developer to configure the website's HTTPS repository URL as /git/<site>.git without credentials."},
+			"Use the HTTPS checkout that matches PFLY_REPOSITORY in the website's root mise.toml."},
 		{"malformed", "approval_unavailable", "Could not verify publication approval. Run pfly login to sign in again, then review the publication plan again. If the problem continues, ask the developer to check the sign-in tools.",
 			"Could not verify publication approval. Update git-credential-r2ware or sign in again with pfly login, then review the plan again."},
 		{"denied", "approval_denied", "Publication was denied. Review your permissions before trying again.", ""},
@@ -178,6 +209,9 @@ func TestPublishApprovalErrors(t *testing.T) {
 		t.Run(tc.mode, func(t *testing.T) {
 			t.Parallel()
 			f := publishFixture(t)
+			if tc.mode != "ordinary" {
+				managedFixture(f)
+			}
 			f.env = execx.MergeEnv(f.env, "R2WARE_GIT_NO_BROWSER=1")
 			if tc.mode == "destination" {
 				f.write("edit", "unsaved")
@@ -219,11 +253,14 @@ func TestPublishApprovalErrors(t *testing.T) {
 func TestPublishApproval(t *testing.T) {
 	for _, tc := range []struct{ mode, id, code string }{
 		{"ordinary", "", ""}, {"full", "", ""}, {"denied", "", "approval_denied"}, {"malformed", "", "approval_unavailable"},
-		{"changed base", firstID, "approval_stale"}, {"stale", firstID, "approval_stale"}, {"once", firstID, misex.CodeDeployFailed},
+		{"changed base", firstID, "approval_stale"}, {"stale", firstID, "approval_stale"}, {"once", firstID, misex.CodeDeployUnverified},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			t.Parallel()
 			f := publishFixture(t)
+			if tc.mode != "ordinary" {
+				managedFixture(f)
+			}
 			f.env = execx.MergeEnv(f.env, "R2WARE_PUBLISH_INTENT=inherited-example", "PFLY_TARGET_URL=inherited-example", "PFLY_GIT_HEADER=inherited-example")
 			state, _ := execx.EnvValue(f.env, "XDG_STATE_HOME")
 			storePath, _ := auth.StorePath("", state)
@@ -238,9 +275,7 @@ func TestPublishApproval(t *testing.T) {
 			}()
 			r := &approvalRunner{f: f, mode: tc.mode, intent: tc.id}
 			r.plan = r.publish("authorization_required").Plan
-			if tc.mode == "once" {
-				f.env = execx.MergeEnv(f.env, "SHARE_MODE=failed")
-			}
+
 			got := r.publish(tc.code)
 			if tc.code != "" && tc.mode != "once" {
 				if r.approvals != 1 || r.switches+r.pushes+r.deployments != 0 || got.Push != gitx.PushNotAttempted {
@@ -258,7 +293,6 @@ func TestPublishApproval(t *testing.T) {
 			}
 			f.checkPublished(r.plan.Revision, r.plan.Revision, "draft", 1)
 			if tc.mode == "once" {
-				f.env = execx.MergeEnv(f.env, "SHARE_MODE=")
 				retry := &approvalRunner{f: f, mode: tc.mode, intent: retryID}
 				retry.plan = retry.publish("authorization_required").Plan
 				got = retry.publish("")
