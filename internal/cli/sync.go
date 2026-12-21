@@ -32,7 +32,11 @@ func newSyncCommand(app *App) *cobra.Command {
 				return err
 			}
 			defer w.Close()
-			result, err := w.git.Sync(ctx, w.root)
+			repository, err := misex.ReadRepository(w.root)
+			result := gitx.SyncResult{Integrated: []string{}}
+			if err == nil {
+				result, err = w.git.SyncRepository(ctx, w.root, repository)
+			}
 			report := syncReport{SyncResult: result}
 			var setupErr error
 			if result.Changed && (result.Recovery == "" || result.MergeAborted) {

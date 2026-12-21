@@ -46,7 +46,7 @@ type Report struct {
 type GitClient interface {
 	RepoRoot(ctx context.Context, dir string) (string, error)
 	RemoteHeadFor(ctx context.Context, repoDir, remote, branch string) (string, bool, error)
-	Snapshot(ctx context.Context, dir string) (gitx.Snapshot, error)
+	SnapshotWithContract(ctx context.Context, dir, repository string) (gitx.Snapshot, error)
 }
 
 // MiseClient is the narrow mise dependency used by Doctor.
@@ -135,8 +135,24 @@ func (d *Doctor) Run(ctx context.Context, repoDir string, timeout time.Duration)
 		Message: fmt.Sprintf("Git repository found at %s.", repoRoot),
 	})
 
-	// 2. remote_main
-	addCheck(d.checkRemoteMain(ctx, repoRoot, gitx.DefaultRemote, timeout))
+	// 2. Probe main independently of missing tasks on unmanaged sites.
+	contract, contractErr := misex.ReadContract(repoRoot)
+	var snapshot gitx.Snapshot
+	var snapshotErr error
+	if contractErr == nil || misex.IsUnmanaged(repoRoot) {
+		snapshot, snapshotErr = d.git.SnapshotWithContract(ctx, repoRoot, contract.Repository)
+	} else {
+		snapshotErr = contractErr
+	}
+	if snapshotErr != nil {
+		addCheck(Check{
+			Name:    CheckRemoteMain,
+			Message: "Could not determine the website remote.",
+			Hint:    errorSummary(snapshotErr, "Check the root mise.toml and website remote configuration."),
+		})
+	} else {
+		addCheck(d.checkRemoteMain(ctx, repoRoot, snapshot.Remote, timeout))
+	}
 
 	// 3. mise_toml
 	miseTOML, err := d.mise.CheckRootMiseTOML(repoRoot)
@@ -156,11 +172,10 @@ func (d *Doctor) Run(ctx context.Context, repoDir string, timeout time.Duration)
 	})
 
 	// 4. Discover the complete contract before any project execution.
-	contract, err := misex.ReadContract(repoRoot)
-	if err != nil {
+	if contractErr != nil {
 		addCheck(Check{
 			Name:    CheckRequiredTasks,
-			Message: errorSummary(err, "Could not validate the website tasks."),
+			Message: errorSummary(contractErr, "Could not validate the website tasks."),
 			Hint:    "Define [tasks.preview], [tasks.local-status] and [tasks.remote-status] in root mise.toml. Use [tasks.deploy] for a generic provider or PFLY_REPOSITORY and all four deploy phases for a managed website.",
 		})
 		return report
@@ -170,7 +185,6 @@ func (d *Doctor) Run(ctx context.Context, repoDir string, timeout time.Duration)
 		message = "PFLY_REPOSITORY and all seven tasks (preview, local-status, remote-status, deploy-prepare, deploy-build, deploy-upload, deploy-finalize) are defined."
 	}
 	addCheck(Check{Name: CheckRequiredTasks, Passed: true, Message: message})
-	snapshot, snapshotErr := d.git.Snapshot(ctx, repoRoot)
 
 	// 5. mise_install
 	if err := d.mise.PrepareWorkspace(ctx, repoRoot); err != nil {

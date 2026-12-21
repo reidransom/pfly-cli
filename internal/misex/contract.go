@@ -29,6 +29,23 @@ type Contract struct {
 	Fingerprint string
 }
 
+// ReadRepository reads only the root repository assertion for sync. A missing
+// file or declaration leaves the checkout unmanaged. Never run mise here.
+func ReadRepository(root string) (string, error) {
+	_, contract, err := readRootConfig(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	return contract.Repository, err
+}
+
+// IsUnmanaged lets independent Git checks use origin when website tasks
+// are incomplete. An unreadable or invalid repository declaration blocks it.
+func IsUnmanaged(root string) bool {
+	repository, err := ReadRepository(root)
+	return err == nil && repository == ""
+}
+
 // ReadContract checks the entire deployment contract without starting mise,
 // evaluating templates or loading configuration outside the root file.
 func ReadContract(root string) (Contract, error) {
@@ -71,22 +88,68 @@ func invalidContract(reason string) error {
 	return newError(CodeMiseTasksFailed, ErrMiseTasksFailed, "Check the root mise.toml website tasks.", reason)
 }
 
-func readProject(root string) (*project, error) {
+// After consuming the one permitted assertion, reject case aliases and
+// misplaced declarations (including task environment overrides) even in sync.
+func hasRepositoryOverride(value any) bool {
+	switch v := value.(type) {
+	case table:
+		for key, child := range v {
+			if strings.EqualFold(key, "PFLY_REPOSITORY") || hasRepositoryOverride(child) {
+				return true
+			}
+		}
+	case []any:
+		for _, child := range v {
+			if hasRepositoryOverride(child) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func readRootConfig(root string) (table, Contract, error) {
 	path, err := rootMiseTOML(root)
 	if err != nil {
-		return nil, err
+		return nil, Contract{}, err
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return nil, invalidContract("Could not read the configuration.")
+		return nil, Contract{}, invalidContract("Could not read the configuration.")
 	}
 	var config table
 	if err := toml.Unmarshal(raw, &config); err != nil {
 		// A TOML diagnostic can contain secrets and executable project code.
-		return nil, invalidContract("Invalid TOML or duplicate declarations.")
+		return nil, Contract{}, invalidContract("Invalid TOML or duplicate declarations.")
+	}
+	env, ok := config["env"].(table)
+	if !ok && config["env"] != nil {
+		return nil, Contract{}, invalidContract("Use one root [env] table.")
+	}
+	value, found := env["PFLY_REPOSITORY"]
+	delete(env, "PFLY_REPOSITORY")
+	if hasRepositoryOverride(config) {
+		return nil, Contract{}, invalidContract("Declare PFLY_REPOSITORY only once in the root [env] table.")
+	}
+	contract := Contract{Fingerprint: fmt.Sprintf("%x", sha256.Sum256(raw))}
+	if found {
+		repo, literal := value.(string)
+		origin, site, exact := strings.Cut(repo, "/git/")
+		if !literal || !exact || !auth.ValidTaskOrigin(origin) || !auth.ValidRepositoryPath("/git/"+site) {
+			return nil, Contract{}, invalidContract("Set PFLY_REPOSITORY to the literal canonical HTTPS repository URL in [env].")
+		}
+		contract.Managed, contract.Repository = true, repo
+	}
+	return config, contract, nil
+}
+
+func readProject(root string) (*project, error) {
+	config, contract, err := readRootConfig(root)
+	if err != nil {
+		return nil, err
 	}
 	p := &project{
-		Contract: Contract{Fingerprint: fmt.Sprintf("%x", sha256.Sum256(raw))},
+		Contract: contract,
 		tasks:    make(map[string]table),
 		aliases:  make(map[string]string),
 	}
@@ -108,19 +171,7 @@ func readProject(root string) (*project, error) {
 }
 
 func (p *project) readDeclarations(config table) error {
-	env, ok := config["env"].(table)
-	if !ok && config["env"] != nil {
-		return invalidContract("Use one root [env] table.")
-	}
-	if value, found := env["PFLY_REPOSITORY"]; found {
-		repo, literal := value.(string)
-		origin, site, exact := strings.Cut(repo, "/git/")
-		if !literal || !exact || !auth.ValidTaskOrigin(origin) || !auth.ValidRepositoryPath("/git/"+site) {
-			return invalidContract("Set PFLY_REPOSITORY to the literal canonical HTTPS repository URL in [env].")
-		}
-		p.Managed, p.Repository = true, repo
-	}
-	if err := p.checkEnv(env, true); err != nil {
+	if err := p.checkEnv(config["env"]); err != nil {
 		return err
 	}
 	for _, field := range []string{"task_config", "extends", "includes", "include", "monorepo_root"} {
@@ -143,7 +194,7 @@ func (p *project) readDeclarations(config table) error {
 			// mise also supports [tasks] name = "..." or ["...", "..."].
 			task = table{"run": value}
 		}
-		if err := p.checkEnv(task["env"], false); err != nil {
+		if err := p.checkEnv(task["env"]); err != nil {
 			return err
 		}
 		for _, raw := range items(task["alias"]) {

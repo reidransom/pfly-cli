@@ -54,6 +54,53 @@ func contractRoot(t *testing.T, text string) string {
 	return root
 }
 
+func TestReadRepository(t *testing.T) {
+	const repository = "https://test.r2ware.dev:8443/git/my-site.git"
+	const assertion = "[env]\nPFLY_REPOSITORY = '" + repository + "'\n"
+	root := t.TempDir()
+	if got, err := ReadRepository(root); err != nil || got != "" {
+		t.Fatalf("absent file: %q, %v", got, err)
+	}
+	if got, err := ReadRepository(contractRoot(t, "[tools]\n")); err != nil || got != "" {
+		t.Fatalf("tools only: %q, %v", got, err)
+	}
+	for _, config := range []string{assertion, assertion + "[tasks.deploy]\nrun = []\n"} {
+		site := contractRoot(t, config)
+		if got, err := ReadRepository(site); err != nil || got != repository {
+			t.Fatalf("repository without website tasks: %q, %v", got, err)
+		}
+		if _, err := ReadContract(site); !errors.Is(err, ErrMiseTasksFailed) {
+			t.Fatalf("incomplete contract accepted: %v", err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(managedRoot(t), "mise.toml"), filepath.Join(root, "mise.toml")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ReadRepository(root); got != "" || !errors.Is(err, ErrMissingMiseTOML) || errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("symlink treated as absent or valid: %q, %v", got, err)
+	}
+	for name, config := range map[string]string{
+		"invalid TOML":  "[env\n",
+		"empty":         "[env]\nPFLY_REPOSITORY = ''",
+		"non-string":    "[env]\nPFLY_REPOSITORY = false",
+		"template":      "[env]\nPFLY_REPOSITORY = '{{env.URL}}'",
+		"duplicate":     assertion + "PFLY_REPOSITORY = 'private-value'",
+		"case conflict": assertion + "pfly_repository = 'private-value'",
+		"wrong case":    strings.ToLower(assertion),
+		"noncanonical":  strings.Replace(assertion, ":8443", ":443", 1),
+		"misplaced":     "PFLY_REPOSITORY = 'private-value'",
+		"task override": assertion + "[tasks.x.env]\nPFLY_REPOSITORY = 'private-value'",
+		"array":         strings.Replace(assertion, "[env]", "[[env]]", 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := ReadRepository(contractRoot(t, config))
+			if got != "" || !errors.Is(err, ErrMiseTasksFailed) || strings.Contains(err.Error(), "private-value") {
+				t.Fatalf("unsafe lookup: %q, %v", got, err)
+			}
+		})
+	}
+}
+
 func TestReadContractDoesNotRunMise(t *testing.T) {
 	sentinel := filepath.Join(t.TempDir(), "executed")
 	root := contractRoot(t, "[env]\nTEST = '''{{exec(command=\"touch "+sentinel+"\")}}'''\n"+genericConfig+

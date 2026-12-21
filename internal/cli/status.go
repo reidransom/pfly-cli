@@ -117,7 +117,19 @@ func (a *App) inspectStatus(ctx context.Context, start, uploadID string, timeout
 	if err != nil {
 		return nil, WrapError(gitx.CodeNotGitRepo, "This folder is not a website workspace.", err)
 	}
-	s, err := g.Snapshot(ctx, root)
+	contract, contractErr := misex.ReadContract(root)
+	var s gitx.Snapshot
+	var remoteErr error
+	// Keep local status available without comparing against an unrelated forge.
+	if contractErr != nil && !misex.IsUnmanaged(root) {
+		s, err = g.LocalSnapshot(ctx, root)
+	} else {
+		s, err = g.SnapshotWithContract(ctx, root, contract.Repository)
+		if err != nil && contract.Managed {
+			remoteErr = err
+			s, err = g.LocalSnapshot(ctx, root)
+		}
+	}
 	if err != nil {
 		return nil, translateError(err, gitx.CodeGitCommand, "Could not inspect saved website revisions.")
 	}
@@ -139,14 +151,16 @@ func (a *App) inspectStatus(ctx context.Context, start, uploadID string, timeout
 	if s.ComparisonRef != "" {
 		r.Git.ComparisonRef = &s.ComparisonRef
 	}
-	if s.Ahead == nil {
+	if remoteErr != nil {
+		failure := translateError(remoteErr, gitx.CodeGitCommand, "Could not verify the website remote.")
+		r.warn("remote", failure.Code, firstNonEmpty(failure.Details, failure.Message))
+	} else if s.Remote != "" && s.Ahead == nil {
 		r.warn("git", "comparison_unavailable", "There is no known online revision to compare with your local work.")
 	}
 	r.readAccount(s.Origin, env)
-	contract, err := misex.ReadContract(root)
-	if err != nil {
+	if contractErr != nil {
 		code, reason := misex.CodeMiseTasksFailed, "The website task configuration is invalid."
-		if errors.Is(err, misex.ErrMissingMiseTOML) {
+		if errors.Is(contractErr, misex.ErrMissingMiseTOML) {
 			code, reason = misex.CodeMissingMiseTOML, "The website configuration is missing."
 		}
 		r.warn("local_preview", code, reason+" Local Preview status is unavailable.")
@@ -173,6 +187,9 @@ func (a *App) inspectStatus(ctx context.Context, start, uploadID string, timeout
 		r.taskFailure("local_preview", "Local Preview", err)
 	} else {
 		r.LocalPreview = &local
+	}
+	if remoteErr != nil {
+		return r, nil
 	}
 	manager := auth.New(auth.Options{Runner: a.Runner, Printer: a.Printer, GOOS: a.GOOS, Env: env})
 	r.recordRemote(remoteStatus(ctx, g, m, manager, root, s, contract, uploadID, timeout))

@@ -210,6 +210,54 @@ func TestPublishPlanRevalidation(t *testing.T) {
 	}
 }
 
+func TestPublishRejectsChangedFallback(t *testing.T) {
+	for _, change := range []string{"replaced", "swapped", "ambiguous", "during status", "during approval"} {
+		t.Run(change, func(t *testing.T) {
+			t.Parallel()
+			f := publishFixture(t)
+			managedFixture(f)
+			website := f.addFallback()
+			r := &approvalRunner{f: f, pfly: website, intent: firstID}
+			r.plan = r.publish("authorization_required").Plan
+			wantApprovals := 0
+			switch change {
+			case "replaced":
+				f.git("remote", "set-url", "pfly", f.bare)
+			case "swapped":
+				f.git("remote", "set-url", "pfly", f.bare)
+				f.git("remote", "set-url", "origin", website)
+			case "ambiguous":
+				f.git("remote", "set-url", "origin", website)
+			case "during status":
+				r.mode = "changed during status"
+			case "during approval":
+				r.mode = "changed remote"
+				wantApprovals = 1
+			}
+			got := r.publish(gitx.CodeWorkspaceChanged)
+			if r.approvals != wantApprovals || r.switches+r.pushes+r.deployments != 0 || got.Push != gitx.PushNotAttempted ||
+				runGitOrFail(t, f.env, website, "rev-parse", "main") != f.base || f.git("rev-parse", "origin/main") != f.base {
+				t.Fatalf("publication escaped the review: %+v", got)
+			}
+			f.checkPublished(f.base, f.base, "draft", 0)
+		})
+	}
+}
+
+func TestPublishReconcilesFallbackPush(t *testing.T) {
+	f := publishFixture(t)
+	managedFixture(f)
+	website := f.addFallback()
+	r := &approvalRunner{f: f, pfly: website, intent: firstID, mode: "lost push"}
+	r.plan = r.publish("authorization_required").Plan
+	got := r.publish("push_interrupted")
+	if got.Push != gitx.PushUpdated || r.pushes != 1 || r.deployments != 0 || f.git("rev-parse", "origin/main") != f.base ||
+		runGitOrFail(t, f.env, website, "rev-parse", "main") != r.plan.Revision {
+		t.Fatalf("incorrect reconciliation after interrupted push: %+v", got)
+	}
+	f.checkPublished(r.plan.Revision, f.base, "draft", 0)
+}
+
 func TestPublishPlanLiveTarget(t *testing.T) {
 	for _, status := range []string{
 		`{"live_website":null}`,

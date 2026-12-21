@@ -34,11 +34,12 @@ func TestDashPublishTarget(t *testing.T) {
 	}
 }
 
-// Exercise real Git and mise against a local bare origin. Substitute the Dash
-// URL only when pFly inspects it, so no test command can contact Dash.
+// Exercise real Git and mise against a local bare origin or pfly. Substitute
+// the Dash URL only on inspection, so no test command can contact Dash.
 type approvalRunner struct {
 	execx.Runner
 	f                                        *shareFixture
+	pfly                                     string // Optional local path that represents the managed URL.
 	mode, intent                             string
 	plan                                     *publishPlan
 	cancel                                   context.CancelFunc
@@ -105,6 +106,9 @@ func (r *approvalRunner) Run(ctx context.Context, spec execx.Spec) (execx.Result
 	}
 	if spec.Name == "/bin/helper" {
 		if args[0] != "approve-publish" {
+			if r.mode == "changed during status" {
+				r.f.git("remote", "set-url", "--push", "pfly", r.f.bare)
+			}
 			return r.taskRequest(spec)
 		}
 		r.approvals++
@@ -129,6 +133,8 @@ func (r *approvalRunner) Run(ctx context.Context, spec execx.Spec) (execx.Result
 			return execx.Result{}, context.Canceled
 		case "changed base":
 			r.f.git("push", "origin", "HEAD:refs/heads/main")
+		case "changed remote":
+			r.f.git("remote", "set-url", "pfly", r.f.bare)
 		case "stale":
 			r.f.git("commit", "--allow-empty", "-m", "changed while waiting")
 		}
@@ -144,10 +150,13 @@ func (r *approvalRunner) Run(ctx context.Context, spec execx.Spec) (execx.Result
 		}
 	}
 	res, err := r.Runner.Run(ctx, spec)
+	if err == nil && r.mode == "lost push" && slices.Contains(args, "push") {
+		return execx.Result{ExitCode: -1}, context.Canceled
+	}
 	if phase != "" {
 		r.afterPhase(phase, &res)
 	}
-	if err == nil && r.mode != "ordinary" && slices.Contains(args, "get-url") {
+	if err == nil && r.mode != "ordinary" && slices.Contains(args, "get-url") && (r.pfly == "" || res.Stdout == r.pfly+"\n") {
 		res.Stdout = dashSite + "\n"
 		if r.mode == "destination" {
 			res.Stdout = "https://team.r2ware.dev/git/site\n"

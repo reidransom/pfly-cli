@@ -2,33 +2,61 @@ package cli
 
 import (
 	"context"
+	"errors"
 
 	"github.com/reidransom/pfly-cli/internal/gitx"
 	"github.com/reidransom/pfly-cli/internal/misex"
 )
 
-// Bind a writer to the first complete root contract and effective Git URL it
-// sees. Re-read both across project execution and review boundaries.
+func websiteRemoteChanged() error {
+	return WrapError(gitx.CodeWorkspaceChanged, "The website remote changed. Review the destination before continuing.", gitx.ErrWorkspaceChanged)
+}
+
+func checkRemoteSelection(expected string, snapshot gitx.Snapshot, err error) error {
+	if expected != "" && (errors.Is(err, gitx.ErrPushDestination) || err == nil && snapshot.Remote != expected) {
+		return websiteRemoteChanged()
+	}
+	return err
+}
+
+// Pin the contract and selected remote before any writer inspects online refs.
+func (w *lockedWorkspace) snapshot(ctx context.Context) (gitx.Snapshot, error) {
+	contract, err := misex.ReadContract(w.root)
+	if err != nil {
+		return gitx.Snapshot{}, err
+	}
+	if w.remote != "" && w.contract != contract {
+		return gitx.Snapshot{}, approvalStale()
+	}
+	w.contract = contract
+	s, err := w.git.SnapshotWithContract(ctx, w.root, contract.Repository)
+	if err := checkRemoteSelection(w.remote, s, err); err != nil {
+		return s, err
+	}
+	w.remote = s.Remote
+	return s, nil
+}
+
+// Re-read the effective URL and contract across project execution and review.
 func (w *lockedWorkspace) bind(ctx context.Context, snapshot gitx.Snapshot) (string, gitx.RepoTarget, error) {
 	var target gitx.RepoTarget
 	destination, err := w.git.VerifyDestination(ctx, w.root, snapshot)
 	if err != nil {
 		return "", target, err
 	}
-	contract, err := misex.ReadContract(w.root)
-	if err != nil {
+	if err := w.verifyContract(); err != nil {
 		return "", target, err
 	}
-	if w.destination != "" && (w.contract != contract || w.destination != destination) {
+	if w.destination != "" && w.destination != destination {
 		return "", target, approvalStale()
 	}
-	if contract.Managed {
-		target, err = managedTarget(destination, contract.Repository)
+	if w.contract.Managed {
+		target, err = managedTarget(destination, w.contract.Repository)
 		if err != nil {
 			return "", target, err
 		}
 	}
-	w.contract, w.destination = contract, destination
+	w.destination = destination
 	return destination, target, nil
 }
 
@@ -37,14 +65,19 @@ func (w *lockedWorkspace) verifyContract() error {
 	if err != nil {
 		return err
 	}
-	if w.destination == "" || w.contract != current {
+	if w.contract != current {
 		return approvalStale()
 	}
 	return nil
 }
 
 func (w *lockedWorkspace) checkReview(ctx context.Context, pending *pendingPublish) error {
-	snapshot, err := w.git.Snapshot(ctx, w.root)
+	snapshot, err := w.snapshot(ctx)
+	// The same assertion must still resolve uniquely to the reviewed remote,
+	// including when only the two remote names were swapped.
+	if pending.ContractFingerprint == w.contract.Fingerprint {
+		err = checkRemoteSelection(pending.Remote, snapshot, err)
+	}
 	if err != nil {
 		return err
 	}

@@ -40,8 +40,8 @@ func (s *stubGit) RemoteHeadFor(ctx context.Context, dir, remote, branch string)
 	return strings.Repeat("a", 40), true, nil
 }
 
-func (s *stubGit) Snapshot(_ context.Context, _ string) (gitx.Snapshot, error) {
-	return gitx.Snapshot{Branch: "design"}, nil
+func (s *stubGit) SnapshotWithContract(_ context.Context, _, _ string) (gitx.Snapshot, error) {
+	return gitx.Snapshot{Branch: "design", Remote: gitx.DefaultRemote}, nil
 }
 
 func TestCheckRemoteMainNamesFallback(t *testing.T) {

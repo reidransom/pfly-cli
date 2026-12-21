@@ -1,11 +1,37 @@
 package cli
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/reidransom/pfly-cli/internal/gitx"
 )
+
+func (f *shareFixture) addFallback() string {
+	f.t.Helper()
+	website := filepath.Join(f.t.TempDir(), "website.git")
+	f.git("clone", "--bare", f.bare, website)
+	f.git("remote", "add", "pfly", website)
+	return website
+}
+
+func TestShareManagedFallback(t *testing.T) {
+	f := newShareFixture(t, "draft")
+	f.git("push", "--set-upstream", "origin", "draft")
+	website := f.addFallback()
+	managedFixture(f)
+	before := runGitOrFail(t, f.env, f.bare, "show-ref")
+	r := &approvalRunner{f: f, pfly: website, share: true}
+	if code, out, diag := r.run("--json"); code != 0 || r.pushes != 1 || r.deployments != 1 {
+		t.Fatalf("share exit %d: %s %s", code, out, diag)
+	}
+	if runGitOrFail(t, f.env, website, "rev-parse", "draft") != f.git("rev-parse", "HEAD") ||
+		runGitOrFail(t, f.env, f.bare, "show-ref") != before || f.git("rev-parse", "origin/draft") != f.base ||
+		f.git("rev-parse", "--abbrev-ref", "@{upstream}") != "origin/draft" {
+		t.Fatal("share did not isolate the website remote and preserve the forge upstream")
+	}
+}
 
 func TestManagedTarget(t *testing.T) {
 	const path = "/git/site-1.git"

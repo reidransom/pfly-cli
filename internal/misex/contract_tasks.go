@@ -15,7 +15,7 @@ func staticName(name string) bool {
 	return taskName.MatchString(name) && !strings.Contains(name, "::")
 }
 
-func (p *project) checkEnv(value any, root bool) error {
+func (p *project) checkEnv(value any) error {
 	if value == nil {
 		return nil
 	}
@@ -24,9 +24,6 @@ func (p *project) checkEnv(value any, root bool) error {
 		return invalidContract("Use literal environment assignments in a table.")
 	}
 	for key, v := range env {
-		if root && key == "PFLY_REPOSITORY" {
-			continue
-		}
 		name := strings.ToUpper(key)
 		if strings.HasPrefix(name, "PFLY_") || name == "R2WARE_PUBLISH_INTENT" {
 			return invalidContract("Remove reserved pFly environment overrides.")
@@ -82,7 +79,7 @@ func (p *project) checkDependencies() error {
 		for _, edge := range edges {
 			switch e := edge.(type) {
 			case table:
-				if err := p.checkEnv(e["env"], false); err != nil {
+				if err := p.checkEnv(e["env"]); err != nil {
 					return err
 				}
 				edge = e["task"]

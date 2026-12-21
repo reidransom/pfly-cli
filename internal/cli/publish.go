@@ -125,7 +125,7 @@ func (w *lockedWorkspace) applyPublish(ctx context.Context, r *deploymentReport,
 	return err
 }
 
-// A lost push response never authorizes deployment. Inspect the actual origin
+// A lost push response never authorizes deployment. Inspect the reviewed remote
 // even on interruption, with a separate budget from local restoration.
 func (w *lockedWorkspace) reconcilePublish(ctx context.Context, r *deploymentReport, p *publishPlan, pushErr error) (undo bool, err error) {
 	r.Recovery = "Check the online revision and run pfly sync before reviewing the publication again."
@@ -134,7 +134,7 @@ func (w *lockedWorkspace) reconcilePublish(ctx context.Context, r *deploymentRep
 	}
 	check, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	tip, exists, err := w.git.RemoteHead(check, w.root, p.TargetBranch)
+	tip, exists, err := w.publishHead(check, p)
 	if err != nil || !exists {
 		r.Recovery = "Ask the developer to check the local and online live revisions before publishing again."
 		return false, pushErr

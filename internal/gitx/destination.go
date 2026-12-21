@@ -51,7 +51,7 @@ func (c *Client) matchingRemote(ctx context.Context, dir string, digest [sha256.
 		selected, destination = remote, url
 	}
 	if selected == "" {
-		return "", "", newError(CodePushDestination, ErrPushDestination,
+		return "", "", newError(CodePushDestination, errors.Join(ErrPushDestination, ErrNoMatchingRemote),
 			"Configure origin or a pfly remote with matching HTTPS fetch and push URLs for PFLY_REPOSITORY in mise.toml.", "")
 	}
 	return selected, destination, nil

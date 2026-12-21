@@ -85,7 +85,11 @@ func (r *approvalRunner) taskRequest(s execx.Spec) (execx.Result, error) {
 	ttl := 29
 	if req.Task == "deploy" {
 		r.deployGrants++
-		if r.deployGrants > 1 || len(r.phases) > 0 || r.f.git("rev-parse", "refs/remotes/origin/"+branch) != oid || req != (auth.TaskRequest{Task: "deploy", RepositoryPath: repo, Branch: branch, Revision: oid, Environment: env, TargetURL: target, IntentID: r.intent}) {
+		remote := gitx.DefaultRemote
+		if r.pfly != "" {
+			remote = gitx.FallbackRemote
+		}
+		if r.deployGrants > 1 || len(r.phases) > 0 || r.f.git("rev-parse", "refs/remotes/"+remote+"/"+branch) != oid || req != (auth.TaskRequest{Task: "deploy", RepositoryPath: repo, Branch: branch, Revision: oid, Environment: env, TargetURL: target, IntentID: r.intent}) {
 			t.Fatal("wrong deployment grant")
 		}
 		ttl = 590

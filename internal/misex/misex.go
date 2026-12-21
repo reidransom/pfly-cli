@@ -113,7 +113,7 @@ func rootMiseTOML(repoRoot string) (string, error) {
 	info, err := os.Lstat(miseTOML)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return "", newError(CodeMissingMiseTOML, ErrMissingMiseTOML,
+			return "", newError(CodeMissingMiseTOML, errors.Join(ErrMissingMiseTOML, os.ErrNotExist),
 				fmt.Sprintf("root mise.toml was not found in %s", cleanRoot),
 				fmt.Sprintf("expected regular file at %s", miseTOML))
 		}

@@ -17,11 +17,17 @@ import (
 
 type syncTools struct {
 	execx.Runner
-	mise []string
-	fail bool
+	mise    []string
+	updates []string
+	fail    bool
 }
 
 func (r *syncTools) Run(ctx context.Context, spec execx.Spec) (execx.Result, error) {
+	for _, op := range []string{"ls-remote", "fetch", "merge"} {
+		if slices.Contains(spec.Args, op) {
+			r.updates = append(r.updates, strings.Join(spec.Args, " "))
+		}
+	}
 	if filepath.Base(spec.Name) == "mise" {
 		r.mise = append(r.mise, spec.Dir+" "+strings.Join(spec.Args, " "))
 		if r.fail && spec.Args[0] == "install" {
@@ -29,6 +35,66 @@ func (r *syncTools) Run(ctx context.Context, spec execx.Spec) (execx.Result, err
 		}
 	}
 	return r.Runner.Run(ctx, spec)
+}
+
+func TestSyncRepositoryLookup(t *testing.T) {
+	for _, mode := range []string{"missing", "assertion only", "changed assertion", "malformed"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			f := newShareFixture(t, "draft")
+			website := f.addFallback()
+			remote := "pfly"
+			switch mode {
+			case "missing":
+				f.git("rm", "mise.toml")
+				remote = "origin"
+			case "malformed":
+				f.write("mise.toml", "[env]\nPFLY_REPOSITORY = 123\n")
+			default:
+				f.write("mise.toml", "[env]\nPFLY_REPOSITORY = '"+dashSite+"'\n")
+			}
+			f.git("commit", "-am", "Configure workspace")
+			f.git("switch", "-c", "source")
+			if mode == "changed assertion" {
+				f.write("mise.toml", "[tools]\n")
+			}
+			f.git("commit", "--allow-empty", "-am", "Online draft")
+			draft := f.git("rev-parse", "HEAD")
+			f.git("push", remote, "HEAD:draft")
+			want := []string{remote + "/draft"}
+			wantMise := 0
+			if mode == "changed assertion" {
+				f.git("commit", "--allow-empty", "-m", "Online main")
+				f.git("push", remote, "HEAD:main")
+				want = append(want, remote+"/main")
+				wantMise = 2
+			}
+			tip := f.git("rev-parse", "HEAD")
+			f.git("switch", "draft")
+			f.git("update-ref", "-d", "refs/remotes/"+remote+"/draft")
+			before, forge := f.git("show-ref"), f.git("for-each-ref", "refs/remotes/origin")
+			app, out, diag := newIsolatedApp(f.env, f.dir, &spyBrowser{}, &spyAuthService{})
+			runner := &syncTools{Runner: &approvalRunner{Runner: app.Runner, f: f, pfly: website}}
+			app.Runner = runner
+			code := ExecuteCommand(NewRootCommand(app), app, []string{"sync", "--json"})
+			var result syncReport
+			if err := json.Unmarshal(out.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "malformed" {
+				if code == 0 || result.Error == nil || result.Error.Code != misex.CodeMiseTasksFailed ||
+					len(runner.updates)+len(runner.mise) != 0 || f.git("show-ref") != before {
+					t.Fatalf("unsafe sync: %s %+v", out, runner)
+				}
+				return
+			}
+			if code != 0 || !slices.Equal(result.Integrated, want) || f.git("rev-parse", "HEAD") != tip ||
+				f.git("rev-parse", remote+"/draft") != draft || len(runner.mise) != wantMise ||
+				remote == "pfly" && forge != f.git("for-each-ref", "refs/remotes/origin") {
+				t.Fatalf("unexpected sync: %s %s %+v", out, diag, runner)
+			}
+		})
+	}
 }
 
 func TestSyncWorkspace(t *testing.T) {

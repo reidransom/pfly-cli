@@ -40,6 +40,7 @@ var (
 	ErrAccessDenied          = errors.New("permission denied")
 	ErrSyncRequired          = errors.New("synchronization required")
 	ErrPushDestination       = errors.New("ambiguous push destination")
+	ErrNoMatchingRemote      = errors.New("no remote matches the asserted repository")
 	ErrRemoteMainMissing     = errors.New("remote is missing main")
 	ErrDefaultBranchMismatch = errors.New("the default branch must be main")
 	ErrOperationInProgress   = errors.New("unfinished Git operation")

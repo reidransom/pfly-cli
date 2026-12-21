@@ -245,6 +245,106 @@ func TestStatusRejectsUnverifiedAccess(t *testing.T) {
 	}
 }
 
+func TestStatusManagedFallback(t *testing.T) {
+	w := managedStatusWorkspace(t, "http://localhost:4000")
+	git := func(args ...string) string { return runGitOrFail(t, w.env, w.repo, args...) }
+	git("remote", "rename", "origin", "pfly")
+	git("remote", "add", "origin", "https://forge.example.org/team/site.git")
+	git("update-ref", "refs/remotes/origin/design", "HEAD")
+	got := readStatus(t, w.repo, w.env)
+	if got.Partial || got.Git.Remote != "pfly" || got.Git.ComparisonRef == nil || *got.Git.ComparisonRef != "pfly/main" ||
+		got.Git.UpstreamExists || got.LiveWebsite == nil {
+		t.Fatalf("wrong remote status: %+v", got)
+	}
+	w.write("change", "git -C '"+w.repo+"' remote set-url --push pfly https://team.r2ware.dev/git/other.git")
+	got = readStatus(t, w.repo, w.env, "--upload", statusUpload)
+	if !got.Partial || got.LocalPreview == nil || got.LiveWebsite != nil || len(got.Warnings) != 2 ||
+		!strings.Contains(got.Warnings[0].Message, "pfly") || got.Warnings[1].Code != "outcome_unknown" {
+		t.Fatalf("credential helper changed the destination: %+v", got)
+	}
+	w.checkFile("requests", statusRequest+statusUploadRequest)
+	w.checkFile("checks", "design absent\n")
+	w.checkFile("probes", "")
+}
+
+func TestUnmanagedGitChecksWithoutWebsiteTasks(t *testing.T) {
+	f := newShareFixture(t, "draft")
+	f.write("mise.toml", "[tools]\n")
+	f.addFallback()
+	got := readStatus(t, f.dir, f.env)
+	if !got.Partial || got.Git.Remote != "origin" || got.Git.ComparisonRef == nil || *got.Git.ComparisonRef != "origin/main" {
+		t.Fatalf("missing unmanaged comparison: %+v", got)
+	}
+	app, out, _ := newIsolatedApp(f.env, f.dir, &spyBrowser{}, &spyAuthService{})
+	code := ExecuteCommand(NewRootCommand(app), app, []string{"doctor", "--json"})
+	var report doctorJSONOutput
+	if code == 0 || json.Unmarshal(out.Bytes(), &report) != nil || len(report.Checks) != 4 ||
+		!report.Checks[1].Passed || !strings.Contains(report.Checks[1].Message, "on origin") || report.Checks[3].Passed {
+		t.Fatalf("expected main to pass and required tasks to fail: %s", out)
+	}
+}
+
+func TestStatusUnresolvedRemote(t *testing.T) {
+	for _, mode := range []string{"mismatched", "ambiguous", "invalid contract"} {
+		t.Run(mode, func(t *testing.T) {
+			w := managedStatusWorkspace(t, "http://localhost:4000")
+			git := func(args ...string) string { return runGitOrFail(t, w.env, w.repo, args...) }
+			switch mode {
+			case "mismatched":
+				git("remote", "set-url", "origin", "https://forge.example.org/team/site.git")
+				git("remote", "add", "pfly", dashSite)
+				git("remote", "set-url", "--push", "pfly", dashSite+"/other")
+			case "ambiguous":
+				git("remote", "add", "pfly", dashSite)
+			case "invalid contract":
+				if err := os.WriteFile(filepath.Join(w.repo, "mise.toml"), []byte("[env]\nPFLY_REPOSITORY = false\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got := readStatus(t, w.repo, w.env, "--upload", statusUpload)
+			if !got.Partial || got.Git.Remote != "" || got.Git.Revision != git("rev-parse", "HEAD") ||
+				got.Git.Branch == nil || *got.Git.Branch != "design" || got.Git.ComparisonRef != nil || got.Git.Ahead != nil ||
+				got.LiveWebsite != nil || got.Outcome == nil || got.Outcome.Result != "unknown" {
+				t.Fatalf("expected local-only status: %+v", got)
+			}
+			if mode != "invalid contract" && (got.LocalPreview == nil || len(got.Warnings) != 2 || got.Warnings[0].Code != gitx.CodePushDestination) {
+				t.Fatalf("missing local preview or destination warning: %+v", got)
+			}
+			w.checkFile("requests", "")
+			w.checkFile("checks", "")
+			w.checkFile("probes", "")
+		})
+	}
+}
+
+func TestManagedDoctorUsesResolvedRemote(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	defer server.Close()
+	w := managedStatusWorkspace(t, server.URL)
+	runGitOrFail(t, w.env, w.repo, "remote", "add", "pfly", dashSite)
+	run := func(want int) doctorJSONOutput {
+		t.Helper()
+		app, out, diag := newIsolatedApp(w.env, w.repo, &spyBrowser{}, &spyAuthService{})
+		code := ExecuteCommand(NewRootCommand(app), app, []string{"doctor", "--json"})
+		var report doctorJSONOutput
+		if code != want || json.Unmarshal(out.Bytes(), &report) != nil || len(report.Checks) != 8 || report.Checks[1].Name != "remote_main" {
+			t.Fatalf("unexpected doctor result: %d %s %s", code, out, diag)
+		}
+		return report
+	}
+	if check := run(1).Checks[1]; check.Passed || !strings.Contains(check.Hint, "Both origin and pfly") {
+		t.Fatalf("missing ambiguity hint: %+v", check)
+	}
+	w.checkFile("probes", "")
+	w.checkFile("requests", "")
+	runGitOrFail(t, w.env, w.repo, "remote", "set-url", "origin", "https://forge.example.org/team/site.git")
+	if check := run(0).Checks[1]; !check.Passed || !strings.Contains(check.Message, "on pfly") {
+		t.Fatalf("wrong doctor remote: %+v", check)
+	}
+	w.checkFile("probes", "ls-remote --exit-code --heads pfly refs/heads/main\n")
+	w.checkFile("requests", statusRequest)
+}
+
 func TestManagedDoctorChecksOnlyPreviewAndStatus(t *testing.T) {
 	server := httptest.NewServer(http.NotFoundHandler())
 	defer server.Close()

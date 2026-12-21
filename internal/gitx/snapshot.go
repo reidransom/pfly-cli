@@ -50,15 +50,10 @@ func (c *Client) SnapshotWithContract(ctx context.Context, dir, repository strin
 	return s, err
 }
 
-// SnapshotFor reads local refs without fetching or refreshing the on-disk index.
-func (c *Client) SnapshotFor(ctx context.Context, dir, remote string) (Snapshot, error) {
-	if remote == "" {
-		remote = DefaultRemote
-	}
-	if err := validateRemote(remote); err != nil {
-		return Snapshot{}, err
-	}
-	s := Snapshot{Remote: remote}
+// LocalSnapshot reports the checkout without choosing a remote or comparing
+// revisions. Status can still show local work if no website remote is safe.
+func (c *Client) LocalSnapshot(ctx context.Context, dir string) (Snapshot, error) {
+	var s Snapshot
 	status, err := c.runGit(ctx, dir, "--no-optional-locks", "status", "--porcelain=v2", "-z",
 		"--branch", "--no-ahead-behind", "--no-renames", "--untracked-files=all", "--ignore-submodules=none")
 	if err != nil {
@@ -85,6 +80,22 @@ func (c *Client) SnapshotFor(ctx context.Context, dir, remote string) (Snapshot,
 	}
 	if s.Revision == "(initial)" {
 		s.Revision = ""
+	}
+	return s, nil
+}
+
+// SnapshotFor reads local refs without fetching or refreshing the on-disk index.
+func (c *Client) SnapshotFor(ctx context.Context, dir, remote string) (Snapshot, error) {
+	if remote == "" {
+		remote = DefaultRemote
+	}
+	if err := validateRemote(remote); err != nil {
+		return Snapshot{}, err
+	}
+	s, err := c.LocalSnapshot(ctx, dir)
+	s.Remote = remote
+	if err != nil {
+		return s, err
 	}
 	gitDir, err := c.runGit(ctx, dir, "rev-parse", "--absolute-git-dir")
 	if err != nil {

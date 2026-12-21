@@ -24,12 +24,16 @@ func dashPublishTarget(dest string) (gitx.RepoTarget, error) {
 	return gitx.ParseRepoTarget(dest, "")
 }
 
+func managedDestinationMismatch() error {
+	return NewError(gitx.CodePushDestination, "Use the HTTPS checkout that matches PFLY_REPOSITORY in the website's root mise.toml.")
+}
+
 // managedTarget requires the literal root assertion to match both effective
 // URLs. An unsupported transport is never a generic fallback for a managed site.
 func managedTarget(dest, repository string) (gitx.RepoTarget, error) {
 	target, err := dashPublishTarget(dest)
 	if err != nil || target.Origin == "" || dest != repository {
-		return gitx.RepoTarget{}, NewError(gitx.CodePushDestination, "Use the HTTPS checkout that matches PFLY_REPOSITORY in the website's root mise.toml.")
+		return gitx.RepoTarget{}, managedDestinationMismatch()
 	}
 	return target, nil
 }
@@ -38,20 +42,23 @@ func (a *App) approvePublish(ctx context.Context, w *lockedWorkspace, p *publish
 	if p.dash.Origin == "" {
 		return "", nil
 	}
-	dest, err := w.git.VerifyDestination(ctx, w.root, p.source)
+	_, target, err := w.bind(ctx, p.source)
 	if err != nil {
 		return "", err
 	}
-	if _, err := managedTarget(dest, p.dash.Raw); err != nil {
-		return "", err
+	if w.contract != p.contract || target.Raw != p.dash.Raw {
+		return "", approvalStale()
 	}
 	manager := auth.New(auth.Options{Runner: a.Runner, Printer: a.Printer, GOOS: a.GOOS, Env: w.env})
-	id, err := manager.ApprovePublish(ctx, p.dash.Origin, auth.PublishRequest{
-		RepositoryPath: "/git/" + p.dash.Slug + ".git", TargetBranch: p.TargetBranch,
+	id, err := manager.ApprovePublish(ctx, target.Origin, auth.PublishRequest{
+		RepositoryPath: "/git/" + target.Slug + ".git", TargetBranch: p.TargetBranch,
 		OldOID: p.BaseRevision, NewOID: p.Revision, TargetURL: p.TargetURL,
 	})
 	switch {
 	case err == nil:
+		if _, _, err := w.bind(ctx, p.source); err != nil {
+			return "", err
+		}
 		return id, nil
 	case errors.Is(err, context.Canceled):
 		return "", NewError("publish_cancelled", "Publication cancelled.")

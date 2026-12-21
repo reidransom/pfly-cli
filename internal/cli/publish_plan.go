@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"github.com/reidransom/pfly-cli/internal/bootstrap"
@@ -80,8 +81,11 @@ func (a *App) reviewPublish(ctx context.Context, w *lockedWorkspace, r *deployme
 // so users can publish directly after Local Preview without running pfly share.
 // Return the destination prepared for saving, or empty if no setup was needed.
 func (w *lockedWorkspace) savePendingChanges(ctx context.Context, r *deploymentReport, message string) (string, error) {
-	start, err := w.git.Snapshot(ctx, w.root)
+	start, err := w.snapshot(ctx)
 	r.Branch, r.WorkspaceBranch, r.Revision = gitx.DefaultLiveBranch, start.Branch, start.Revision
+	if errors.Is(err, gitx.ErrNoMatchingRemote) {
+		return "", managedDestinationMismatch()
+	}
 	if err != nil {
 		return "", err
 	}
@@ -130,7 +134,7 @@ func (w *lockedWorkspace) planPublish(ctx context.Context, r *deploymentReport, 
 }
 
 func (w *lockedWorkspace) planPublishWithPrepared(ctx context.Context, r *deploymentReport, approved *publishPlan, preparedDestination string) (*publishPlan, error) {
-	s, err := w.git.Snapshot(ctx, w.root)
+	s, err := w.snapshot(ctx)
 	r.Branch, r.WorkspaceBranch, r.Revision = gitx.DefaultLiveBranch, s.Branch, s.Revision
 	if err != nil {
 		return nil, err
@@ -151,7 +155,7 @@ func (w *lockedWorkspace) planPublishWithPrepared(ctx context.Context, r *deploy
 	if (preparedDestination != "" && preparedDestination != dest) || (approved != nil && dest != approved.destination) {
 		return nil, approvalStale()
 	}
-	heads, err := w.git.Fetch(ctx, w.root, gitx.DefaultLiveBranch)
+	heads, err := w.git.FetchFor(ctx, w.root, s, gitx.DefaultLiveBranch)
 	if err != nil {
 		return nil, err
 	}
@@ -194,6 +198,9 @@ func (w *lockedWorkspace) planPublishWithPrepared(ctx context.Context, r *deploy
 		return nil, err
 	}
 	status, err := remoteStatus(ctx, w.git, w.mise, w.manager, w.root, s, w.contract, "", misex.DefaultTaskTimeout)
+	if errors.Is(err, gitx.ErrWorkspaceChanged) {
+		return nil, websiteRemoteChanged()
+	}
 	target := liveTarget(status)
 	token, _ := execx.EnvValue(w.env, "DASH_API_TOKEN")
 	if err != nil || target == "" || w.contract.Managed && !misex.ValidManagedURL(target) || output.RedactWithSecrets(target, token) != target {
@@ -210,14 +217,11 @@ func (w *lockedWorkspace) planPublishWithPrepared(ctx context.Context, r *deploy
 	}
 
 	// A status task or another client may have changed the checkout or live tip.
-	if _, err := w.git.VerifyDestination(ctx, w.root, s); err != nil {
-		return nil, err
-	}
-	base, exists, err := w.git.RemoteHead(ctx, w.root, p.TargetBranch)
+	base, exists, err := w.publishHead(ctx, p)
 	if err != nil {
 		return nil, err
 	}
-	current, err := w.git.Snapshot(ctx, w.root)
+	current, err := w.snapshot(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -239,8 +243,15 @@ func (w *lockedWorkspace) planPublishWithPrepared(ctx context.Context, r *deploy
 	return p, ctx.Err()
 }
 
+func (w *lockedWorkspace) publishHead(ctx context.Context, p *publishPlan) (string, bool, error) {
+	if _, err := w.git.VerifyDestination(ctx, w.root, p.source); err != nil {
+		return "", false, err
+	}
+	return w.git.RemoteHeadFor(ctx, w.root, p.source.Remote, p.TargetBranch)
+}
+
 func (p *publishPlan) sameCheckout(s gitx.Snapshot) bool {
-	return s.Origin == p.source.Origin && s.LocalMain == p.source.LocalMain &&
+	return s.Remote == p.source.Remote && s.Origin == p.source.Origin && s.LocalMain == p.source.LocalMain &&
 		s.Branch == p.SourceBranch && s.Revision == p.Revision
 }
 

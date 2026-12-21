@@ -45,7 +45,7 @@ func (a *App) share(ctx context.Context, r *deploymentReport, dir, message strin
 	}
 	defer w.Close()
 
-	start, err := w.git.Snapshot(ctx, w.root)
+	start, err := w.snapshot(ctx)
 	if err != nil {
 		return err
 	}

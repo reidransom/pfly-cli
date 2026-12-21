@@ -18,6 +18,7 @@ type lockedWorkspace struct {
 	env         []string
 	manager     *auth.Manager
 	contract    misex.Contract
+	remote      string
 	destination string
 }
 
