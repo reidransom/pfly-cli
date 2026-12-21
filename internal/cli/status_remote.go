@@ -37,7 +37,7 @@ func remoteStatus(ctx context.Context, g *gitx.Client, m *misex.Client, manager 
 		}
 		dest, err := g.VerifyDestination(ctx, root, snapshot)
 		if err != nil {
-			return gitx.RepoTarget{}, WrapError(gitx.CodePushDestination, "Use the website's matching HTTPS checkout to check remote status.", err)
+			return gitx.RepoTarget{}, WrapError(gitx.CodePushDestination, "Check that the HTTPS fetch and push URLs for "+snapshot.Remote+" match PFLY_REPOSITORY.", err)
 		}
 		return managedTarget(dest, contract.Repository)
 	}

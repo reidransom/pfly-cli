@@ -17,9 +17,11 @@ import (
 )
 
 type stubGit struct {
-	root  string
-	err   error
-	calls []string
+	root        string
+	err         error
+	calls       []string
+	remote      string
+	missingMain bool
 }
 
 func (s *stubGit) RepoRoot(_ context.Context, dir string) (string, error) {
@@ -30,12 +32,30 @@ func (s *stubGit) RepoRoot(_ context.Context, dir string) (string, error) {
 	return s.root, nil
 }
 
-func (s *stubGit) RemoteHead(ctx context.Context, dir, branch string) (string, bool, error) {
+func (s *stubGit) RemoteHeadFor(ctx context.Context, dir, remote, branch string) (string, bool, error) {
+	s.remote = remote
+	if s.missingMain {
+		return "", false, nil
+	}
 	return strings.Repeat("a", 40), true, nil
 }
 
 func (s *stubGit) Snapshot(_ context.Context, _ string) (gitx.Snapshot, error) {
 	return gitx.Snapshot{Branch: "design"}, nil
+}
+
+func TestCheckRemoteMainNamesFallback(t *testing.T) {
+	g := &stubGit{}
+	d := New(Options{Git: g})
+	check := d.checkRemoteMain(t.Context(), ".", gitx.FallbackRemote, time.Second)
+	if !check.Passed || g.remote != "pfly" || !strings.Contains(check.Message, "on pfly") {
+		t.Fatalf("unexpected remote %q or result %+v", g.remote, check)
+	}
+	g.missingMain = true
+	check = d.checkRemoteMain(t.Context(), ".", gitx.FallbackRemote, time.Second)
+	if check.Passed || !strings.Contains(check.Message, "on pfly") || !strings.Contains(check.Hint, "git push pfly main") {
+		t.Fatalf("unexpected missing-main guidance: %+v", check)
+	}
 }
 
 type stubMise struct {

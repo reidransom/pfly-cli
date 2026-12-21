@@ -80,6 +80,17 @@ func (c *Client) push(ctx context.Context, dir string, expected Snapshot, track 
 	if err != nil || !track {
 		return state, err
 	}
+	if expected.Remote == FallbackRemote {
+		// A configured upstream still belongs to the developer even when
+		// its tracking ref has been pruned or has never been fetched.
+		merge, err := c.execGit(ctx, dir, "config", "--get", "branch."+expected.Branch+".merge")
+		if err == nil {
+			return state, nil
+		}
+		if merge.ExitCode != 1 {
+			return state, newError(CodeGitCommand, ErrGitCommand, "Cannot inspect the current upstream.", "")
+		}
+	}
 	// --set-upstream on an OID refspec does not attach the local branch.
 	_, err = c.runGit(ctx, dir, "branch", "--set-upstream-to="+trackingRef(expected.Remote, expected.Branch), expected.Branch)
 	return state, err

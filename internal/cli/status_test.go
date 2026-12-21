@@ -23,11 +23,24 @@ func TestOnlineSource(t *testing.T) {
 		"origin/main":        "Live Website",
 		"origin/draft":       "online copy of draft",
 		"origin/pages/about": "online copy of pages/about",
+		"pfly/main":          "Live Website",
+		"pfly/draft":         "online copy of draft",
+		"pfly/pages/about":   "online copy of pages/about",
+		"pfly/":              "pfly/",
 		"other/main":         "other/main",
 	} {
 		if got := onlineSource(ref); got != want {
 			t.Errorf("onlineSource(%q) = %q, want %q", ref, got, want)
 		}
+	}
+}
+
+func TestStatusNamesFallbackWithoutComparison(t *testing.T) {
+	var out bytes.Buffer
+	r := statusReport{Git: statusGit{Remote: gitx.FallbackRemote}}
+	r.print(output.New(output.Options{Stdout: &out}))
+	if !strings.Contains(out.String(), "Website remote: pfly\n") || strings.Contains(out.String(), "Compared with") {
+		t.Fatal(out.String())
 	}
 }
 

@@ -28,6 +28,7 @@ type statusReport struct {
 }
 
 type statusGit struct {
+	Remote         string  `json:"remote,omitempty"`
 	Branch         *string `json:"branch"`
 	Revision       string  `json:"revision"`
 	Dirty          bool    `json:"dirty"`
@@ -131,6 +132,9 @@ func (a *App) inspectStatus(ctx context.Context, start, uploadID string, timeout
 	}
 	if s.Branch != "" {
 		r.Git.Branch = &s.Branch
+	}
+	if s.Origin != "" {
+		r.Git.Remote = s.Remote
 	}
 	if s.ComparisonRef != "" {
 		r.Git.ComparisonRef = &s.ComparisonRef
@@ -250,6 +254,9 @@ func (r *statusReport) print(p *output.Printer) {
 		p.Line("You have unsaved local changes.")
 	} else {
 		p.Line("No unsaved local changes.")
+	}
+	if r.Git.Remote == gitx.FallbackRemote {
+		p.Linef("Website remote: %s", r.Git.Remote)
 	}
 	if r.Git.Ahead != nil {
 		if !r.Git.UpstreamExists && r.Git.Branch != nil {

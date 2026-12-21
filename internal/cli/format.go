@@ -1,15 +1,20 @@
 package cli
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/reidransom/pfly-cli/internal/gitx"
+)
 
 func onlineSource(ref string) string {
-	if ref == "origin/main" {
+	remote, name, _ := strings.Cut(ref, "/")
+	if name == "" || (remote != gitx.DefaultRemote && remote != gitx.FallbackRemote) {
+		return ref
+	}
+	if name == gitx.DefaultLiveBranch {
 		return "Live Website"
 	}
-	if name, ok := strings.CutPrefix(ref, "origin/"); ok && name != "" {
-		return "online copy of " + name
-	}
-	return ref
+	return "online copy of " + name
 }
 
 func shortRevision(revision string) string {

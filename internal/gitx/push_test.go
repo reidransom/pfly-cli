@@ -206,3 +206,41 @@ func TestFallbackPushRejectsCrossRemoteMapping(t *testing.T) {
 		t.Fatal("modified refs")
 	}
 }
+
+func TestPushUpstreamTracking(t *testing.T) {
+	for _, tc := range []struct {
+		name, remote, upstream, want string
+	}{
+		{"existing", "pfly", "origin", "origin"},
+		{"pruned", "pfly", "origin", "origin"},
+		{"unset", "pfly", "", "pfly"},
+		{"origin retains previous behavior", "origin", "pfly", "origin"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := newTestGitEnv(t)
+			dir := g.snapshotDir(g.initBareRepo("forge.git", "main", false))
+			g.runGit(dir, "remote", "add", "pfly", g.initBareRepo("dash.git", "main", false))
+			if tc.upstream != "" {
+				ref := "refs/remotes/" + tc.upstream + "/preview"
+				g.runGit(dir, "update-ref", ref, "HEAD")
+				g.runGit(dir, "branch", "--set-upstream-to="+ref, "preview")
+				if tc.name == "pruned" {
+					g.runGit(dir, "update-ref", "-d", ref)
+				}
+			}
+			s, err := g.client.SnapshotFor(t.Context(), dir, tc.remote)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if state, err := g.client.Push(t.Context(), dir, s, true); err != nil || state != PushUpdated {
+				t.Fatalf("push: %s %v", state, err)
+			}
+			remote := g.runGit(dir, "config", "--get", "branch.preview.remote")
+			merge := g.runGit(dir, "config", "--get", "branch.preview.merge")
+			if remote != tc.want || merge != "refs/heads/preview" {
+				t.Fatalf("upstream = %s %s, want %s refs/heads/preview", remote, merge, tc.want)
+			}
+		})
+	}
+}

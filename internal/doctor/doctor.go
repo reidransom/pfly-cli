@@ -45,7 +45,7 @@ type Report struct {
 // GitClient is the narrow read-only Git dependency used by Doctor.
 type GitClient interface {
 	RepoRoot(ctx context.Context, dir string) (string, error)
-	RemoteHead(ctx context.Context, repoDir, branch string) (string, bool, error)
+	RemoteHeadFor(ctx context.Context, repoDir, remote, branch string) (string, bool, error)
 	Snapshot(ctx context.Context, dir string) (gitx.Snapshot, error)
 }
 
@@ -136,7 +136,7 @@ func (d *Doctor) Run(ctx context.Context, repoDir string, timeout time.Duration)
 	})
 
 	// 2. remote_main
-	addCheck(d.checkRemoteMain(ctx, repoRoot, timeout))
+	addCheck(d.checkRemoteMain(ctx, repoRoot, gitx.DefaultRemote, timeout))
 
 	// 3. mise_toml
 	miseTOML, err := d.mise.CheckRootMiseTOML(repoRoot)
@@ -279,27 +279,31 @@ func (d *Doctor) Run(ctx context.Context, repoDir string, timeout time.Duration)
 	return report
 }
 
-func (d *Doctor) checkRemoteMain(ctx context.Context, repoRoot string, timeout time.Duration) Check {
+func (d *Doctor) checkRemoteMain(ctx context.Context, repoRoot, remote string, timeout time.Duration) Check {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	_, exists, err := d.git.RemoteHead(ctx, repoRoot, gitx.DefaultLiveBranch)
+	_, exists, err := d.git.RemoteHeadFor(ctx, repoRoot, remote, gitx.DefaultLiveBranch)
 	check := Check{Name: CheckRemoteMain}
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		check.Message = "Timed out checking main on origin."
+		check.Message = "Timed out checking main on " + remote + "."
 		check.Hint = "Check your connection or retry with a longer --timeout."
 	case errors.Is(err, gitx.ErrNoOrigin):
-		check.Message = "The repository has no origin remote."
-		check.Hint = "Connect the website repository with git remote add origin <url>."
+		check.Message = "The repository has no " + remote + " remote."
+		check.Hint = "Connect the website repository with git remote add " + remote + " <url>."
 	case err != nil:
-		check.Message = "Could not inspect main on origin."
-		check.Hint = "Check the origin URL, network connection and repository access with git ls-remote --heads origin."
+		check.Message = "Could not inspect main on " + remote + "."
+		check.Hint = "Check the " + remote + " URL, network connection and repository access with git ls-remote --heads " + remote + "."
 	case !exists:
-		check.Message = "The main branch is missing on origin."
-		check.Hint = "Commit the website and root mise.toml, then run git push -u origin main."
+		check.Message = "The main branch is missing on " + remote + "."
+		push := "git push " + remote + " main"
+		if remote == gitx.DefaultRemote {
+			push = "git push -u origin main"
+		}
+		check.Hint = "Commit the website and root mise.toml, then run " + push + "."
 	default:
 		check.Passed = true
-		check.Message = "The main branch exists on origin."
+		check.Message = "The main branch exists on " + remote + "."
 	}
 	return check
 }
