@@ -122,10 +122,9 @@ func readRootConfig(root string) (table, Contract, error) {
 		// A TOML diagnostic can contain secrets and executable project code.
 		return nil, Contract{}, invalidContract("Invalid TOML or duplicate declarations.")
 	}
-	env, ok := config["env"].(table)
-	if !ok && config["env"] != nil {
-		return nil, Contract{}, invalidContract("Use one root [env] table.")
-	}
+	// Only the root [env] table may assert a repository. Leave unrelated
+	// environment validation to readProject so unmanaged sync stays Git-only.
+	env, _ := config["env"].(table)
 	value, found := env["PFLY_REPOSITORY"]
 	delete(env, "PFLY_REPOSITORY")
 	if hasRepositoryOverride(config) {

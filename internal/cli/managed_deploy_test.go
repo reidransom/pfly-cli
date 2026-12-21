@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -22,9 +24,13 @@ const (
 )
 
 func managedFixture(f *shareFixture) {
+	managedFixtureWithLocalTasks(f, baseLocalTasks)
+}
+
+func managedFixtureWithLocalTasks(f *shareFixture, localTasks string) {
 	f.write("mise.toml", `[env]
 PFLY_REPOSITORY = "`+dashSite+`"
-`+baseLocalTasks+`
+`+localTasks+`
 [tasks.remote-status]
 run = '''
 test -n "$PFLY_API_TOKEN" || exit 1
@@ -115,6 +121,91 @@ func (r *approvalRunner) afterPhase(phase string, res *execx.Result) {
 	case phase == "deploy-finalize" && r.mode == "lost":
 		res.Stdout = `{"operation_id":"` + managedOperation + `",`
 	}
+}
+
+func TestEndToEndManagedDualRemote(t *testing.T) {
+	t.Parallel()
+	f := newShareFixture(t, "draft")
+	website := f.addFallback()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	managedFixtureWithLocalTasks(f, `[tasks.preview]
+run = '''echo '{"url":"`+server.URL+`"}' '''
+[tasks.local-status]
+run = '''echo '{"running":true,"url":"`+server.URL+`"}' '''
+`)
+	f.git("push", "-u", "origin", "draft")
+	forge := runGitOrFail(t, f.env, f.bare, "show-ref")
+	tracking := f.git("for-each-ref", "refs/remotes/origin")
+
+	// Only Dash has this live update. The working branch still tracks origin/draft.
+	f.git("switch", "-c", "teammate")
+	f.write("index.html", "Live update")
+	f.git("commit", "-am", "Live update")
+	live := f.git("rev-parse", "HEAD")
+	f.git("push", "pfly", "HEAD:main")
+	f.git("switch", "draft")
+
+	run := func(command string, report any) {
+		t.Helper()
+		app, out, diag := newIsolatedApp(f.env, f.dir, &spyBrowser{}, &spyAuthService{})
+		app.Runner = &approvalRunner{Runner: app.Runner, f: f, pfly: website}
+		code := ExecuteCommand(NewRootCommand(app), app, []string{command, "--json"})
+		if code != 0 || json.Unmarshal(out.Bytes(), report) != nil {
+			t.Fatalf("%s exit %d: %s %s", command, code, out, diag)
+		}
+	}
+	var doctor doctorJSONOutput
+	run("doctor", &doctor)
+	if doctor.LocalPreviewURL != server.URL || len(doctor.Checks) < 2 || !strings.Contains(doctor.Checks[1].Message, "on pfly") {
+		t.Fatalf("unexpected doctor checks: %+v", doctor)
+	}
+	var status statusReport
+	run("status", &status)
+	if status.Partial || status.LiveWebsite == nil || status.Git.Remote != "pfly" ||
+		status.Git.ComparisonRef == nil || *status.Git.ComparisonRef != "pfly/main" || status.Git.Behind == nil || *status.Git.Behind != 1 {
+		t.Fatalf("unexpected status: %+v", status)
+	}
+	var synced syncReport
+	run("sync", &synced)
+	if !slices.Equal(synced.Integrated, []string{"pfly/main"}) || f.git("rev-parse", "HEAD") != live {
+		t.Fatalf("expected the Dash update: %+v", synced)
+	}
+
+	checkRefs := func(main, draft string) {
+		t.Helper()
+		if got := runGitOrFail(t, f.env, website, "show-ref"); got != draft+" refs/heads/draft\n"+main+" refs/heads/main" ||
+			f.git("rev-parse", "pfly/main", "pfly/draft") != main+"\n"+draft {
+			t.Fatalf("unexpected website refs: %s", got)
+		}
+		if runGitOrFail(t, f.env, f.bare, "show-ref") != forge || f.git("for-each-ref", "refs/remotes/origin") != tracking ||
+			f.git("rev-parse", "--abbrev-ref", "draft@{upstream}", "main@{upstream}") != "origin/draft\norigin/main" {
+			t.Fatal("changed the forge, its tracking refs or the configured upstreams")
+		}
+	}
+	f.write("index.html", "Preview edit")
+	share := &approvalRunner{f: f, pfly: website, share: true}
+	if code, out, diag := share.run("--json"); code != 0 || share.pushes != 1 || share.deployments != 1 {
+		t.Fatalf("share exit %d: %s %s", code, out, diag)
+	}
+	shared := f.git("rev-parse", "HEAD")
+	checkRefs(live, shared)
+
+	// A one-time approval exercises the runner's URL-scoped header checks.
+	f.write("index.html", "Approved edit")
+	publish := &approvalRunner{f: f, pfly: website, intent: firstID}
+	publish.plan = publish.publish("authorization_required").Plan
+	if publish.plan == nil || publish.plan.BaseRevision != live || publish.plan.Revision == shared {
+		t.Fatalf("unexpected publication plan: %+v", publish.plan)
+	}
+	result := publish.publish("")
+	if publish.approvals != 1 || publish.pushes != 1 || publish.deployments != 1 || result.Push != gitx.PushUpdated ||
+		result.Revision != publish.plan.Revision || f.git("rev-parse", "main") != result.Revision || f.git("branch", "--show-current") != "draft" {
+		t.Fatalf("unexpected publication: %+v", result)
+	}
+	checkRefs(result.Revision, shared)
 }
 
 func TestManagedShare(t *testing.T) {

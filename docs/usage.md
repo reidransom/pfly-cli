@@ -21,6 +21,31 @@ share. You can still approve individual live updates later.
 
 Switch into the website folder (`cd acme` above) for the rest of this guide.
 
+### Keep Forgejo or GitHub as `origin`
+
+`pfly open` sets up `origin` for you. If you already have a checkout with
+`origin` on Forgejo or GitHub, add a separate `pfly` remote for Dash. Sign in
+with `pfly login` if needed. Replace the example URL below with the exact
+`PFLY_REPOSITORY` URL from the site's root `mise.toml`.
+
+```sh
+git remote add pfly https://r2ware.dev/git/acme.git
+git fetch pfly
+pfly doctor
+```
+
+In this setup, `pfly doctor`, `status`, `sync`, `share` and `publish` use
+`pfly` for the website. Sharing preserves your working branch's existing
+upstream (such as `origin/preview`). If it has none, sharing sets it to
+the corresponding branch on `pfly`. Keep the default fetch mapping for
+`pfly`. pFly refuses to push if that mapping would update tracking refs
+outside `refs/remotes/pfly/`.
+
+To publish, your working branch must include `pfly/main`. An existing local
+`main` must equal `pfly/main` or be its ancestor. Publishing creates or
+fast-forwards local `main` to the reviewed revision even if it tracks
+`origin/main`. The push updates only `pfly/main`.
+
 ### Git on Linux arm64
 
 pFly reuses working Git on Linux arm64. If setup reports `git_missing` and
@@ -94,6 +119,11 @@ Review the merged result in Local Preview. If edits conflict, pFly lists the
 affected files and which updates succeeded. Resolve conflicts with your
 teammate before sharing again.
 
+Sync reads the repository setting from the root `mise.toml` without requiring
+deployment tasks. If the file or `PFLY_REPOSITORY` is absent, sync uses
+`origin`. An unreadable or invalid file or repository declaration stops sync
+before it contacts either remote.
+
 ## Check status
 
 ```
@@ -149,9 +179,10 @@ pfly publish --confirm --json
 ```
 
 Each confirmation attempt consumes the saved review and verifies that the
-working revision, live base, and destination still match. On retry or
-`approval_stale`, prepare and approve a fresh review. Use separate worktrees
-for independent publishing sessions.
+working revision, live base, remote name and destination URL still match.
+Prepare a fresh review if you change remotes, upgrade from a version that
+only supported `origin`, or see `approval_stale`. Use separate worktrees for
+independent publishing sessions.
 
 Complete any Dash browser approval, wait for `"deploy": "succeeded"` and
 `"live_website_changed": true`, and open the returned `url` to verify.
@@ -323,12 +354,13 @@ and the exact path `/git/<site>.git`. Omit credentials, queries and fragments.
 The Git service address and the reviewed Live Website address serve
 different purposes.
 
-Both effective `origin` URLs must match that declaration byte for byte.
-There must be one fetch URL and one push URL. An SSH checkout or a
-different site can still run Local Preview. For hosting access, open a
-separate matching HTTPS checkout. pFly never rewrites the remote or falls
-back to an ambient API key. It checks the binding before deployment setup,
-saving, pushing and requesting access. Changes to the root file or
+Exactly one of `origin` and [the optional `pfly` remote](#keep-forgejo-or-github-as-origin)
+must match that declaration. The matching remote must have one effective
+fetch URL and one effective push URL, both identical to `PFLY_REPOSITORY`
+after Git URL rewrites. If both match, remove the duplicate. If neither
+matches, you can still run Local Preview. pFly never rewrites the remote
+or falls back to an ambient API key. It checks the binding before deployment
+setup, saving, pushing and requesting access. Changes to the root file or
 destination invalidate the review.
 
 Use all four phases below and omit `deploy`. After verifying the pushed
@@ -455,15 +487,15 @@ on push. **An enabled or unverified trigger blocks enablement.** A push
 alone must never publish. Local fixture results cannot establish production
 readiness.
 
-With `origin/main` and its live URL configured, sign in for a managed site
-and check the workspace before the first release.
+With `main` on the website remote and its live URL configured, sign in for
+a managed site and check the workspace before the first release.
 
 ```sh
 pfly doctor
 pfly status
 ```
 
-Doctor checks the root contract and `origin/main`, prepares tools, starts
-or reuses Local Preview, probes its URL and runs both status tasks. It runs
-no deploy task or phase. Verify that status shows the expected live URL
-even before publication.
+Doctor checks the root contract and `main` on the selected remote, prepares
+tools, starts or reuses Local Preview, probes its URL and runs both status
+tasks. It runs no deploy task or phase. Verify that status shows the
+expected live URL even before publication.

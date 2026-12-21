@@ -38,7 +38,7 @@ func (r *syncTools) Run(ctx context.Context, spec execx.Spec) (execx.Result, err
 }
 
 func TestSyncRepositoryLookup(t *testing.T) {
-	for _, mode := range []string{"missing", "assertion only", "changed assertion", "malformed"} {
+	for _, mode := range []string{"missing", "unmanaged env", "assertion only", "changed assertion", "malformed"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			f := newShareFixture(t, "draft")
@@ -47,6 +47,9 @@ func TestSyncRepositoryLookup(t *testing.T) {
 			switch mode {
 			case "missing":
 				f.git("rm", "mise.toml")
+				remote = "origin"
+			case "unmanaged env":
+				f.write("mise.toml", "[[env]]\nLOCAL_ONLY = 'yes'\n")
 				remote = "origin"
 			case "malformed":
 				f.write("mise.toml", "[env]\nPFLY_REPOSITORY = 123\n")

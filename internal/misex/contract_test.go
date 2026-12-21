@@ -61,8 +61,10 @@ func TestReadRepository(t *testing.T) {
 	if got, err := ReadRepository(root); err != nil || got != "" {
 		t.Fatalf("absent file: %q, %v", got, err)
 	}
-	if got, err := ReadRepository(contractRoot(t, "[tools]\n")); err != nil || got != "" {
-		t.Fatalf("tools only: %q, %v", got, err)
+	for _, config := range []string{"[tools]\n", "[[env]]\nLOCAL_ONLY = 'yes'\n"} {
+		if got, err := ReadRepository(contractRoot(t, config)); err != nil || got != "" {
+			t.Fatalf("unmanaged %q: %q, %v", config, got, err)
+		}
 	}
 	for _, config := range []string{assertion, assertion + "[tasks.deploy]\nrun = []\n"} {
 		site := contractRoot(t, config)
