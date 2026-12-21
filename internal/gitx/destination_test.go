@@ -131,3 +131,86 @@ func TestRecheckAfterTipLookup(t *testing.T) {
 		})
 	}
 }
+
+func TestResolveRemote(t *testing.T) {
+	const (
+		site  = "https://team.r2ware.dev/git/site.git"
+		forge = "https://forge.example.com/site.git"
+	)
+	for _, tt := range []struct {
+		name, origin, pfly, repository, want string
+	}{
+		{"unmanaged", forge, site, "", "origin"},
+		{"origin only", site, "", site, "origin"},
+		{"origin matches", site, forge, site, "origin"},
+		{"fallback", forge, site, site, "pfly"},
+		{"no origin", "", site, site, "pfly"},
+		{"rewritten", forge, "dash:site.git", site, "pfly"},
+		{"ambiguous", site, site, site, ""},
+		{"neither", forge, site + "/", site, ""},
+		{"missing", "", "", site, ""},
+		{"non-https", forge, "http://team.r2ware.dev/git/site.git", site, ""},
+		{"push mismatch", forge, site, site, ""},
+		{"multiple push", forge, site, site, ""},
+		{"multiple fetch", forge, site, site, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			g := newTestGitEnv(t)
+			dir := t.TempDir()
+			g.runGit(dir, "init")
+			if tt.origin != "" {
+				g.runGit(dir, "remote", "add", "origin", tt.origin)
+			}
+			if tt.pfly != "" {
+				g.runGit(dir, "remote", "add", "pfly", tt.pfly)
+			}
+			switch tt.name {
+			case "rewritten":
+				g.runGit(dir, "config", "url.https://team.r2ware.dev/git/.insteadOf", "dash:")
+			case "push mismatch":
+				g.runGit(dir, "config", "url.https://secret@example.invalid/.pushInsteadOf", site)
+			case "multiple push":
+				g.runGit(dir, "config", "--add", "remote.pfly.pushurl", site)
+				g.runGit(dir, "config", "--add", "remote.pfly.pushurl", site)
+			case "multiple fetch":
+				g.runGit(dir, "config", "--add", "remote.pfly.url", site)
+			}
+			got, err := g.client.ResolveRemote(t.Context(), dir, tt.repository)
+			if got != tt.want || (tt.want != "" && err != nil) ||
+				(tt.want == "" && (!errors.Is(err, ErrPushDestination) || strings.Contains(err.Error(), "secret"))) {
+				t.Fatalf("got %q, %v, want %q", got, err, tt.want)
+			}
+		})
+	}
+}
+
+func TestManagedSnapshotPinsRemote(t *testing.T) {
+	t.Parallel()
+	g := newTestGitEnv(t)
+	ctx := t.Context()
+	bare := g.initBareRepo("site.git", "main", false)
+	dir := g.snapshotDir(bare)
+	g.runGit(dir, "remote", "rename", "origin", "pfly")
+	g.runGit(dir, "remote", "add", "origin", "forge")
+	s, err := g.client.SnapshotWithContract(ctx, dir, bare)
+	if err != nil || s.Remote != "pfly" || s.ComparisonRef != "pfly/main" {
+		t.Fatalf("unexpected managed snapshot: %+v, %v", s, err)
+	}
+	for _, remote := range []string{"", "--help", "elsewhere"} {
+		invalid := s
+		invalid.Remote = remote
+		if _, err := g.client.VerifyDestination(ctx, dir, invalid); !errors.Is(err, ErrPushDestination) {
+			t.Fatalf("invalid name %q: %v", remote, err)
+		}
+	}
+	g.client.runner = destinationRunner{Runner: g.client.runner, t: t}
+	g.runGit(dir, "remote", "set-url", "origin", bare)
+	if err := g.client.VerifyLocal(ctx, dir, s); !errors.Is(err, ErrWorkspaceChanged) {
+		t.Fatalf("accepted ambiguous remote: %v", err)
+	}
+	g.runGit(dir, "remote", "set-url", "pfly", "forge")
+	if _, err := g.client.VerifyDestination(ctx, dir, s); !errors.Is(err, ErrWorkspaceChanged) {
+		t.Fatalf("accepted new remote name for old destination: %v", err)
+	}
+}

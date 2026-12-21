@@ -38,7 +38,10 @@ func (c *Client) SwitchForPublish(ctx context.Context, dir string, source Snapsh
 	} else {
 		args = append(args, DefaultLiveBranch)
 	}
-	p.Live = Snapshot{Branch: DefaultLiveBranch, Origin: source.Origin, originDigest: source.originDigest, Revision: start}
+	p.Live = Snapshot{
+		Branch: DefaultLiveBranch, Revision: start, Remote: source.Remote,
+		Origin: source.Origin, originDigest: source.originDigest, managed: source.managed,
+	}
 	if _, err := c.runGit(ctx, dir, args...); err != nil {
 		return p, err
 	}
@@ -75,7 +78,7 @@ func (c *Client) sourceUnchanged(ctx context.Context, dir string, source Snapsho
 // RestorePublish switches away before undoing any owned ref update. An
 // unexpected checkout, unfinished operation or edit requires manual recovery.
 func (c *Client) RestorePublish(ctx context.Context, dir string, p PublishCheckout, undo bool) (string, error) {
-	s, err := c.Snapshot(ctx, dir)
+	s, err := c.resnapshot(ctx, dir, p.source)
 	if err != nil {
 		return s.Branch, err
 	}
@@ -85,12 +88,12 @@ func (c *Client) RestorePublish(ctx context.Context, dir string, p PublishChecko
 		}
 		// An interrupted fast-forward may have reached the reviewed tip
 		// without returning success. Leave that ref alone and switch back.
-		if p.Live.Branch != DefaultLiveBranch || s.Origin != p.source.Origin ||
+		if p.Live.Branch != DefaultLiveBranch || !s.sameRemote(p.source) ||
 			(s.Revision != p.Live.Revision && s.Revision != p.source.Revision) || !c.sourceUnchanged(ctx, dir, p.source) {
 			return s.Branch, workspaceChanged()
 		}
 		_, switchErr := c.runGit(ctx, dir, "switch", "--no-guess", "--no-overwrite-ignore", "--no-recurse-submodules", p.source.Branch)
-		s, err = c.Snapshot(ctx, dir)
+		s, err = c.resnapshot(ctx, dir, p.source)
 		if err != nil {
 			return s.Branch, err
 		}
@@ -98,7 +101,7 @@ func (c *Client) RestorePublish(ctx context.Context, dir string, p PublishChecko
 			return s.Branch, switchErr
 		}
 	}
-	if s.Branch != p.source.Branch || s.Revision != p.source.Revision || s.Origin != p.source.Origin {
+	if s.Branch != p.source.Branch || s.Revision != p.source.Revision || !s.sameRemote(p.source) {
 		return s.Branch, workspaceChanged()
 	}
 	if err := s.RequireWorkingBranch(true); err != nil {

@@ -23,21 +23,26 @@ type SyncResult struct {
 	ConflictingFiles []string `json:"conflicting_files,omitempty"`
 	MergeAborted     bool     `json:"merge_aborted,omitempty"`
 	Recovery         string   `json:"recovery,omitempty"`
-	origin           string
+	start            Snapshot
 }
 
-// Sync fetches both tips before integrating either. The caller must hold the
-// writer lock through preparation of any updated project configuration.
+// Sync integrates both tips from origin for an unmanaged checkout.
 func (c *Client) Sync(ctx context.Context, dir string) (SyncResult, error) {
-	start, err := c.Snapshot(ctx, dir)
-	r := SyncResult{origin: start.Origin, Branch: start.Branch, Before: start.Revision, After: start.Revision, Integrated: []string{}}
+	return c.SyncRepository(ctx, dir, "")
+}
+
+// SyncRepository resolves the remote once and fetches both tips before
+// integrating either. The caller holds the writer lock through setup.
+func (c *Client) SyncRepository(ctx context.Context, dir, repository string) (SyncResult, error) {
+	start, err := c.SnapshotWithContract(ctx, dir, repository)
+	r := SyncResult{start: start, Branch: start.Branch, Before: start.Revision, After: start.Revision, Integrated: []string{}}
 	if err != nil {
 		return r, err
 	}
 	if err := start.RequireWorkingBranch(true); err != nil {
 		return r, err
 	}
-	heads, err := c.Fetch(ctx, dir, start.Branch)
+	heads, err := c.FetchFor(ctx, dir, start, start.Branch)
 	if err != nil {
 		return r, err
 	}
@@ -45,20 +50,25 @@ func (c *Client) Sync(ctx context.Context, dir string) (SyncResult, error) {
 		if tip.oid == "" {
 			continue
 		}
-		r.FailedSource = "origin/" + tip.name
+		r.FailedSource = start.Remote + "/" + tip.name
 		contained, err := c.IsAncestor(ctx, dir, tip.oid, r.After)
 		if err != nil {
 			return r, err
 		}
-		s, err := c.Snapshot(ctx, dir)
+		s, err := c.resnapshot(ctx, dir, start)
 		if err != nil {
 			return r, err
 		}
-		if s.Origin != start.Origin || s.Branch != start.Branch || s.Revision != r.After ||
+		if !s.sameRemote(start) || s.Branch != start.Branch || s.Revision != r.After ||
 			s.OriginMain != heads.Main || (heads.Working != "" && s.OriginBranch != heads.Working) {
 			return r, newError(CodeWorkspaceChanged, ErrWorkspaceChanged, "The workspace changed during sync. Check its status before trying again.", "")
 		}
 		if err := s.RequireWorkingBranch(true); err != nil {
+			return r, err
+		}
+		// The fetch or a previous merge may have changed a push URL or
+		// introduced a second matching remote without changing our fetch URL.
+		if err := c.verifyManagedDestination(ctx, dir, start); err != nil {
 			return r, err
 		}
 		if contained {
@@ -81,8 +91,8 @@ func (c *Client) mergeSyncTip(ctx context.Context, dir string, before Snapshot, 
 	// Even on interruption inspect the outcome and finish safe cleanup.
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	after, err := c.Snapshot(cleanup, dir)
-	if err != nil || after.Branch != before.Branch || after.Origin != before.Origin {
+	after, err := c.resnapshot(cleanup, dir, before)
+	if err != nil || after.Branch != before.Branch || !after.sameRemote(before) {
 		r.Recovery = "Check the workspace for unfinished changes before trying again."
 		return newError(CodeWorkspaceChanged, ErrWorkspaceChanged, "Could not verify the workspace after sync.", "")
 	}
@@ -125,12 +135,15 @@ func (c *Client) SyncConfigChanged(ctx context.Context, dir string, r SyncResult
 	if diff.ExitCode != 1 {
 		return false, classifyGitError("check updated configuration", diff, err)
 	}
-	s, err := c.Snapshot(ctx, dir)
+	s, err := c.resnapshot(ctx, dir, r.start)
 	if err != nil {
 		return false, err
 	}
-	if s.Origin != r.origin || s.Branch != r.Branch || s.Revision != r.After {
+	if !s.sameRemote(r.start) || s.Branch != r.Branch || s.Revision != r.After {
 		return false, newError(CodeWorkspaceChanged, ErrWorkspaceChanged, "The workspace changed before setup.", "")
+	}
+	if err := c.verifyManagedDestination(ctx, dir, r.start); err != nil {
+		return false, err
 	}
 	return true, s.RequireWorkingBranch(true)
 }
@@ -154,8 +167,8 @@ func (c *Client) recoverMerge(ctx context.Context, dir string, before Snapshot, 
 	if _, err := c.runGit(ctx, dir, "merge", "--abort"); err != nil {
 		return failure
 	}
-	s, err := c.Snapshot(ctx, dir)
-	if err == nil && s.Branch == before.Branch && s.Origin == before.Origin && s.Revision == before.Revision && s.RequireWorkingBranch(true) == nil {
+	s, err := c.resnapshot(ctx, dir, before)
+	if err == nil && s.Branch == before.Branch && s.sameRemote(before) && s.Revision == before.Revision && s.RequireWorkingBranch(true) == nil {
 		r.MergeAborted = true
 		r.Recovery = "Your saved work is intact. Reconcile the changes with the other editor before syncing again."
 	}

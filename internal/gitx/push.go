@@ -2,7 +2,6 @@ package gitx
 
 import (
 	"context"
-	"crypto/sha256"
 	"slices"
 	"strings"
 
@@ -17,35 +16,7 @@ const (
 	PushUnknown      = "unknown"
 )
 
-// PushDestination compares effective URLs byte-for-byte, including Git's
-// insteadOf and pushInsteadOf rewrites. Never echo either URL in diagnostics.
-func (c *Client) PushDestination(ctx context.Context, dir string) (string, error) {
-	fetch, err := c.execGit(ctx, dir, "remote", "get-url", "--all", "origin")
-	if err != nil {
-		return "", newError(CodeNoOrigin, ErrNoOrigin, "Cannot read the origin repository.", "")
-	}
-	push, err := c.execGit(ctx, dir, "remote", "get-url", "--push", "--all", "origin")
-	dest := strings.TrimSuffix(fetch.Stdout, "\n")
-	if err != nil || dest == "" || strings.ContainsAny(dest, "\r\n") || push.Stdout != fetch.Stdout {
-		return "", newError(CodePushDestination, ErrPushDestination, "Configure a single matching fetch and push URL for origin.", "")
-	}
-	return dest, nil
-}
-
-// VerifyDestination checks both effective URLs against the original checkout.
-// Snapshot.Origin alone hides changes such as a removed .git suffix or added userinfo.
-func (c *Client) VerifyDestination(ctx context.Context, dir string, expected Snapshot) (string, error) {
-	dest, err := c.PushDestination(ctx, dir)
-	if err != nil {
-		return "", err
-	}
-	if sha256.Sum256([]byte(dest)) != expected.originDigest {
-		return "", workspaceChanged()
-	}
-	return dest, nil
-}
-
-// Push sends only the expected checked-out commit to the same branch on origin.
+// Push sends only the expected checked-out commit to the same branch on the selected remote.
 // A caller publishing main must have confirmed the plan and switched to main.
 // A tracking failure after a successful push preserves the push outcome.
 func (c *Client) Push(ctx context.Context, dir string, expected Snapshot, track bool) (string, error) {
@@ -72,12 +43,17 @@ func (c *Client) push(ctx context.Context, dir string, expected Snapshot, track 
 	if repository != "" && dest != repository {
 		return PushNotAttempted, workspaceChanged()
 	}
-	heads, err := c.remoteHeads(ctx, dir, expected.Branch)
+	heads, err := c.remoteHeads(ctx, dir, expected.Remote, expected.Branch)
 	if err != nil {
 		return PushNotAttempted, err
 	}
 	if expected.Branch == DefaultLiveBranch && heads.Main != expected.OriginMain {
 		return PushNotAttempted, newError(CodeWorkspaceChanged, ErrWorkspaceChanged, "The live revision changed before the push. Review the new revision.", "")
+	}
+	if expected.Remote == FallbackRemote {
+		if err := c.checkTrackingRefs(ctx, dir, expected.Remote); err != nil {
+			return PushNotAttempted, err
+		}
 	}
 	if _, err := c.checkWorkspace(ctx, dir, expected, true); err != nil {
 		return PushNotAttempted, err
@@ -85,8 +61,8 @@ func (c *Client) push(ctx context.Context, dir string, expected Snapshot, track 
 	refspec := expected.Revision + ":refs/heads/" + expected.Branch
 	spec := execx.Spec{
 		Name: c.gitPath, Dir: dir, Env: c.env, ExtraEnv: []string{"LC_ALL=C"},
-		Args: []string{"-c", "remote.origin.mirror=false", "push", "--porcelain", "--no-follow-tags",
-			"--recurse-submodules=no", "origin", refspec},
+		Args: []string{"-c", "remote." + expected.Remote + ".mirror=false", "push", "--porcelain", "--no-follow-tags",
+			"--recurse-submodules=no", expected.Remote, refspec},
 	}
 	if intent != "" {
 		// Keep the value out of argv, config files, redirects and Git traces.
@@ -105,8 +81,25 @@ func (c *Client) push(ctx context.Context, dir string, expected Snapshot, track 
 		return state, err
 	}
 	// --set-upstream on an OID refspec does not attach the local branch.
-	_, err = c.runGit(ctx, dir, "branch", "--set-upstream-to=refs/remotes/origin/"+expected.Branch, expected.Branch)
+	_, err = c.runGit(ctx, dir, "branch", "--set-upstream-to="+trackingRef(expected.Remote, expected.Branch), expected.Branch)
 	return state, err
+}
+
+// Even an explicit push refspec lets Git update local refs according to the
+// remote's fetch mappings. A copied origin mapping would overwrite forge refs.
+func (c *Client) checkTrackingRefs(ctx context.Context, dir, remote string) error {
+	res, err := c.execGit(ctx, dir, "config", "--null", "--get-all", "remote."+remote+".fetch")
+	if err != nil && res.ExitCode != 1 {
+		return newError(CodeGitCommand, ErrGitCommand, "Cannot inspect the "+remote+" fetch mappings.", "")
+	}
+	for mapping := range strings.SplitSeq(res.Stdout, "\x00") {
+		_, dst, _ := strings.Cut(mapping, ":")
+		if dst != "" && !strings.HasPrefix(dst, trackingRef(remote, "")) {
+			return newError(CodePushDestination, ErrPushDestination,
+				"Configure remote."+remote+".fetch to update only "+trackingRef(remote, "*")+".", "")
+		}
+	}
+	return nil
 }
 
 func pushOutcome(refspec string, res execx.Result, runErr error) (string, error) {
@@ -145,7 +138,7 @@ func pushOutcome(refspec string, res execx.Result, runErr error) (string, error)
 			}
 		}
 		if flag == "!" {
-			return PushRejected, newError(CodePushRejected, ErrPushRejected, "Origin rejected the push.", "")
+			return PushRejected, newError(CodePushRejected, ErrPushRejected, "The remote rejected the push.", "")
 		}
 	}
 	return PushUnknown, unknown

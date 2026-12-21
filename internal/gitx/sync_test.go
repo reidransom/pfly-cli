@@ -175,3 +175,37 @@ func TestSyncNoAutoStash(t *testing.T) {
 		t.Fatalf("unexpected autostash: %+v, %v, %q, %v", r, err, data, readErr)
 	}
 }
+
+func TestManagedSyncRechecksBeforeEachMerge(t *testing.T) {
+	for _, event := range []string{"fetch", "first merge"} {
+		t.Run(event, func(t *testing.T) {
+			t.Parallel()
+			g := newTestGitEnv(t)
+			dash := g.initBareRepo("dash.git", "main", false)
+			dir, other := g.snapshotDir(dash), g.snapshotDir(dash)
+			initial := g.snapshot(dir).Revision
+			g.runGit(dir, "remote", "rename", "origin", "pfly")
+			working := g.commitFile(other, "preview", "new", "working")
+			g.runGit(other, "push", "origin", "preview")
+			g.commitFile(other, "live", "new", "live")
+			g.runGit(other, "push", "origin", "HEAD:main")
+			g.client.runner = syncRunner{g.client.runner, func(spec execx.Spec) error {
+				switch {
+				case event == "fetch" && slices.Contains(spec.Args, "fetch"):
+					g.runGit(dir, "remote", "set-url", "--push", "pfly", "different")
+				case event == "first merge" && spec.Args[0] == "merge":
+					g.runGit(dir, "remote", "add", "origin", dash)
+				}
+				return nil
+			}}
+			r, err := g.client.SyncRepository(t.Context(), dir, dash)
+			want, failed := initial, "pfly/preview"
+			if event == "first merge" {
+				want, failed = working, "pfly/main"
+			}
+			if !errors.Is(err, ErrWorkspaceChanged) || r.After != want || r.FailedSource != failed || g.runGit(dir, "rev-parse", "HEAD") != want {
+				t.Fatalf("unexpected sync result: %+v, %v", r, err)
+			}
+		})
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -118,5 +119,90 @@ func TestPushMainRequiresExpectedBase(t *testing.T) {
 	}
 	if refs := g.runGit(bare, "show-ref"); refs != reviewed.Revision+" refs/heads/main" {
 		t.Fatalf("unexpected remote refs: %s", refs)
+	}
+}
+
+func TestFallbackRemoteOperations(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	g := newTestGitEnv(t)
+	dash := g.initBareRepo("dash.git", "main", false)
+	forge := g.initBareRepo("forge.git", "trunk", false)
+	dir, other := g.snapshotDir(dash), g.snapshotDir(dash)
+	g.runGit(dir, "remote", "rename", "origin", "pfly")
+	g.runGit(dir, "remote", "add", "origin", forge)
+	g.runGit(dir, "fetch", "origin")
+	g.runGit(dir, "remote", "set-head", "origin", "trunk")
+	originRefs := g.runGit(dir, "for-each-ref", "refs/remotes/origin")
+	forgeRefs := g.runGit(forge, "show-ref")
+	g.runGit(dir, "config", "remote.pfly.mirror", "true")
+
+	working := g.commitFile(other, "mise.toml", "[tools]\n", "online edit")
+	g.runGit(other, "push", "origin", "preview")
+	live := g.commitFile(other, "index.html", "online", "live edit")
+	g.runGit(other, "push", "origin", "HEAD:main")
+	if got, exists, err := g.client.RemoteHeadFor(ctx, dir, "pfly", "main"); err != nil || !exists || got != live {
+		t.Fatalf("remote main: %s %t %v", got, exists, err)
+	}
+	r, err := g.client.SyncRepository(ctx, dir, dash)
+	if err != nil || r.After != live || !slices.Equal(r.Integrated, []string{"pfly/preview", "pfly/main"}) {
+		t.Fatalf("sync: %+v %v", r, err)
+	}
+	if changed, err := g.client.SyncConfigChanged(ctx, dir, r); err != nil || !changed {
+		t.Fatalf("config after sync: %t %v", changed, err)
+	}
+	s, err := g.client.SnapshotWithContract(ctx, dir, dash)
+	if err != nil || s.OriginMain != live || s.OriginBranch != working || s.ComparisonRef != "pfly/preview" || s.DefaultBranch != "main" {
+		t.Fatalf("snapshot after fetch: %+v %v", s, err)
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("new"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, created, err := g.client.SaveWorkingVersion(ctx, dir, s, "my work")
+	if err != nil || !created || s.Remote != "pfly" || !s.managed {
+		t.Fatalf("save: %+v %t %v", s, created, err)
+	}
+	if state, err := g.client.Push(ctx, dir, s, false); state != PushUpdated || err != nil {
+		t.Fatalf("push: %s %v", state, err)
+	}
+	if err := g.client.VerifyDeploy(ctx, dir, s); err != nil {
+		t.Fatal(err)
+	}
+	p, err := g.client.SwitchForPublish(ctx, dir, s, live)
+	if err != nil || p.Live.Remote != "pfly" || !p.Live.managed {
+		t.Fatalf("publish checkout: %+v %v", p.Live, err)
+	}
+	if state, err := g.client.PushPublication(ctx, dir, p.Live, dash, ""); state != PushUpdated || err != nil {
+		t.Fatalf("live push: %s %v", state, err)
+	}
+	if branch, err := g.client.RestorePublish(ctx, dir, p, false); err != nil || branch != "preview" {
+		t.Fatalf("restore: %s %v", branch, err)
+	}
+	if got := g.runGit(dash, "show-ref"); got != s.Revision+" refs/heads/main\n"+s.Revision+" refs/heads/preview" {
+		t.Fatalf("unexpected Dash refs: %s", got)
+	}
+	if originRefs != g.runGit(dir, "for-each-ref", "refs/remotes/origin") || forgeRefs != g.runGit(forge, "show-ref") {
+		t.Fatal("modified forge refs")
+	}
+}
+
+func TestFallbackPushRejectsCrossRemoteMapping(t *testing.T) {
+	t.Parallel()
+	g := newTestGitEnv(t)
+	bare := g.initBareRepo("dash.git", "main", false)
+	dir := g.snapshotDir(bare)
+	g.runGit(dir, "remote", "add", "pfly", bare)
+	g.runGit(dir, "remote", "set-url", "origin", "forge")
+	g.runGit(dir, "config", "remote.pfly.fetch", "+refs/heads/*:refs/remotes/origin/*")
+	s, err := g.client.SnapshotWithContract(t.Context(), dir, bare)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state, err := g.client.Push(t.Context(), dir, s, false); state != PushNotAttempted || !errors.Is(err, ErrPushDestination) {
+		t.Fatalf("push with origin mapping: %q, %v", state, err)
+	}
+	if g.runGit(bare, "show-ref") != s.Revision+" refs/heads/main" || g.runGit(dir, "for-each-ref", "refs/remotes/origin/preview") != "" {
+		t.Fatal("modified refs")
 	}
 }

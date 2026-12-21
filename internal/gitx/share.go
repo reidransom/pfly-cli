@@ -22,8 +22,8 @@ func (c *Client) SaveWorkingVersion(ctx context.Context, dir string, start Snaps
 	if _, err := c.VerifyDestination(ctx, dir, start); err != nil {
 		return start, false, err
 	}
-	// Check the advertised default before staging, even when origin/HEAD is stale.
-	if _, err := c.remoteHeads(ctx, dir, start.Branch); err != nil {
+	// Check the advertised default before staging, even when the cached remote HEAD is stale.
+	if _, err := c.remoteHeads(ctx, dir, start.Remote, start.Branch); err != nil {
 		return start, false, err
 	}
 	current, err := c.checkWorkspace(ctx, dir, start, false)
@@ -55,7 +55,7 @@ func (c *Client) SaveWorkingVersion(ctx context.Context, dir string, start Snaps
 	// advanced. Inspect the actual revision without undoing anyone's changes.
 	check, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	saved, err := c.Snapshot(check, dir)
+	saved, err := c.resnapshot(check, dir, start)
 	if err != nil {
 		return current, false, err
 	}
@@ -72,7 +72,7 @@ func (c *Client) SaveWorkingVersion(ctx context.Context, dir string, start Snaps
 	if commitErr != nil {
 		return saved, true, commitErr
 	}
-	if saved.Origin != start.Origin || saved.originDigest != start.originDigest {
+	if !saved.sameRemote(start) {
 		return saved, true, workspaceChanged()
 	}
 	if _, err := c.VerifyDestination(check, dir, start); err != nil {
@@ -86,11 +86,11 @@ func workspaceChanged() error {
 }
 
 func (c *Client) checkWorkspace(ctx context.Context, dir string, expected Snapshot, clean bool) (Snapshot, error) {
-	current, err := c.Snapshot(ctx, dir)
+	current, err := c.resnapshot(ctx, dir, expected)
 	if err != nil {
 		return expected, err
 	}
-	if current.Origin != expected.Origin || current.originDigest != expected.originDigest ||
+	if !current.sameRemote(expected) ||
 		current.Branch != expected.Branch || current.Revision != expected.Revision {
 		return current, workspaceChanged()
 	}
@@ -102,20 +102,20 @@ func (c *Client) checkWorkspace(ctx context.Context, dir string, expected Snapsh
 }
 
 // VerifyLocal checks the clean checkout and effective URLs without consulting
-// origin, including when the checkout is a partial clone.
+// the remote, including when the checkout is a partial clone.
 func (c Client) VerifyLocal(ctx context.Context, dir string, expected Snapshot) error {
 	c.env = execx.MergeEnv(c.env, "GIT_NO_LAZY_FETCH=1")
 	_, err := c.checkWorkspace(ctx, dir, expected, true)
 	return err
 }
 
-// VerifyDeploy checks the exact checkout before contacting origin and again
+// VerifyDeploy checks the exact checkout before contacting the remote and again
 // after the fresh tip lookup, in case it changed while waiting.
 func (c *Client) VerifyDeploy(ctx context.Context, dir string, expected Snapshot) error {
 	if err := c.VerifyLocal(ctx, dir, expected); err != nil {
 		return err
 	}
-	heads, err := c.remoteHeads(ctx, dir, expected.Branch)
+	heads, err := c.remoteHeads(ctx, dir, expected.Remote, expected.Branch)
 	if err != nil {
 		return err
 	}

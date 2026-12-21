@@ -300,7 +300,7 @@ func (c *Client) EnsureWorkingBranch(ctx context.Context, repoDir, requestedBran
 		}, nil
 	}
 
-	remoteTargetRef := "refs/remotes/origin/" + target
+	remoteTargetRef := trackingRef(DefaultRemote, target)
 	remoteExists, err := c.refExists(ctx, repoDir, remoteTargetRef)
 	if err != nil {
 		return BranchResult{}, err
@@ -308,7 +308,7 @@ func (c *Client) EnsureWorkingBranch(ctx context.Context, repoDir, requestedBran
 
 	if remoteExists {
 		c.verbosef("creating local branch %s tracking origin/%s", target, target)
-		if _, err := c.runGit(ctx, repoDir, "checkout", "-b", target, "--track", "origin/"+target); err != nil {
+		if _, err := c.runGit(ctx, repoDir, "checkout", "-b", target, "--track", DefaultRemote+"/"+target); err != nil {
 			return BranchResult{}, err
 		}
 		return BranchResult{
@@ -334,14 +334,14 @@ func (c *Client) EnsureWorkingBranch(ctx context.Context, repoDir, requestedBran
 			return BranchResult{}, err
 		}
 	} else {
-		remoteDefaultRef := "refs/remotes/origin/" + defaultBranch
+		remoteDefaultRef := trackingRef(DefaultRemote, defaultBranch)
 		hasRemoteDefault, err := c.refExists(ctx, repoDir, remoteDefaultRef)
 		if err != nil {
 			return BranchResult{}, err
 		}
 		if hasRemoteDefault {
 			c.verbosef("creating local branch %s from origin/%s", target, defaultBranch)
-			if _, err := c.runGit(ctx, repoDir, "checkout", "-b", target, "--no-track", "origin/"+defaultBranch); err != nil {
+			if _, err := c.runGit(ctx, repoDir, "checkout", "-b", target, "--no-track", DefaultRemote+"/"+defaultBranch); err != nil {
 				return BranchResult{}, err
 			}
 		} else {
@@ -376,14 +376,22 @@ func (c *Client) RepoRoot(ctx context.Context, dir string) (string, error) {
 
 // OriginURL returns the effective fetch URL for origin, preserving its exact bytes.
 func (c *Client) OriginURL(ctx context.Context, repoDir string) (string, error) {
-	res, err := c.execGit(ctx, repoDir, "remote", "get-url", "origin")
+	return c.RemoteURL(ctx, repoDir, DefaultRemote)
+}
+
+// RemoteURL reads the effective fetch URL without normalizing it.
+func (c *Client) RemoteURL(ctx context.Context, repoDir, remote string) (string, error) {
+	if err := validateRemote(remote); err != nil {
+		return "", err
+	}
+	res, err := c.execGit(ctx, repoDir, "remote", "get-url", remote)
 	if err != nil {
 		lower := strings.ToLower(res.Stderr)
 		if res.ExitCode == 2 || strings.Contains(lower, "no such remote") {
 			return "", newError(CodeNoOrigin, ErrNoOrigin,
-				fmt.Sprintf("repository at %s has no origin remote", repoDir), "")
+				fmt.Sprintf("repository at %s has no %s remote", repoDir, remote), "")
 		}
-		return "", newError(CodeGitCommand, ErrGitCommand, "Cannot read the origin URL.", "")
+		return "", newError(CodeGitCommand, ErrGitCommand, "Cannot read the "+remote+" URL.", "")
 	}
 	return strings.TrimSuffix(res.Stdout, "\n"), nil
 }
@@ -411,7 +419,11 @@ func (c *Client) CurrentBranch(ctx context.Context, repoDir string) (string, err
 // DefaultBranch returns the repository's default/live branch name by checking
 // refs/remotes/origin/HEAD and falling back to "main".
 func (c *Client) DefaultBranch(ctx context.Context, repoDir string) (string, error) {
-	res, err := c.execGit(ctx, repoDir, "symbolic-ref", "-q", "refs/remotes/origin/HEAD")
+	return c.defaultBranch(ctx, repoDir, DefaultRemote)
+}
+
+func (c *Client) defaultBranch(ctx context.Context, repoDir, remote string) (string, error) {
+	res, err := c.execGit(ctx, repoDir, "symbolic-ref", "-q", trackingRef(remote, "HEAD"))
 	if err != nil {
 		if res.ExitCode == 1 {
 			return DefaultLiveBranch, nil
@@ -419,7 +431,7 @@ func (c *Client) DefaultBranch(ctx context.Context, repoDir string) (string, err
 		return "", classifyGitError("determine default git branch", res, err)
 	}
 	ref := strings.TrimSpace(res.Stdout)
-	branch := strings.TrimPrefix(ref, "refs/remotes/origin/")
+	branch := strings.TrimPrefix(ref, trackingRef(remote, ""))
 	if branch == "" {
 		return DefaultLiveBranch, nil
 	}

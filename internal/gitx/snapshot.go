@@ -15,6 +15,7 @@ import (
 // and unborn HEAD respectively. Missing tracking refs have empty OIDs.
 type Snapshot struct {
 	Branch, Revision, DefaultBranch     string
+	Remote                              string // Selected Git remote name.
 	Origin                              string // Canonical repository identity without credentials.
 	Dirty                               bool
 	Operation                           string
@@ -24,11 +25,40 @@ type Snapshot struct {
 	Ahead, Behind                       *int
 	// Retain exact identity across Git operations without storing URL credentials.
 	originDigest [sha256.Size]byte
+	managed      bool
 }
 
-// Snapshot does not fetch, contact origin or refresh the on-disk index.
+// Snapshot inspects an origin checkout without requiring a project contract.
 func (c *Client) Snapshot(ctx context.Context, dir string) (Snapshot, error) {
-	var s Snapshot
+	return c.SnapshotFor(ctx, dir, DefaultRemote)
+}
+
+// SnapshotWithContract resolves a managed repository and pins the exact URL
+// and name across subsequent operations. An empty repository selects origin.
+func (c *Client) SnapshotWithContract(ctx context.Context, dir, repository string) (Snapshot, error) {
+	remote, err := c.ResolveRemote(ctx, dir, repository)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	s, err := c.SnapshotFor(ctx, dir, remote)
+	if err == nil && repository != "" {
+		if s.originDigest != sha256.Sum256([]byte(repository)) {
+			return s, workspaceChanged()
+		}
+		s.managed = true
+	}
+	return s, err
+}
+
+// SnapshotFor reads local refs without fetching or refreshing the on-disk index.
+func (c *Client) SnapshotFor(ctx context.Context, dir, remote string) (Snapshot, error) {
+	if remote == "" {
+		remote = DefaultRemote
+	}
+	if err := validateRemote(remote); err != nil {
+		return Snapshot{}, err
+	}
+	s := Snapshot{Remote: remote}
 	status, err := c.runGit(ctx, dir, "--no-optional-locks", "status", "--porcelain=v2", "-z",
 		"--branch", "--no-ahead-behind", "--no-renames", "--untracked-files=all", "--ignore-submodules=none")
 	if err != nil {
@@ -70,11 +100,11 @@ func (c *Client) Snapshot(ctx context.Context, dir string) (Snapshot, error) {
 			return s, wrapError(CodeGitCommand, ErrGitCommand, err, "Cannot inspect unfinished Git operations.", "")
 		}
 	}
-	s.DefaultBranch, err = c.DefaultBranch(ctx, dir)
+	s.DefaultBranch, err = c.defaultBranch(ctx, dir, remote)
 	if err != nil {
 		return s, err
 	}
-	origin, err := c.OriginURL(ctx, dir)
+	origin, err := c.RemoteURL(ctx, dir, remote)
 	if err != nil && !errors.Is(err, ErrNoOrigin) {
 		return s, err
 	}
@@ -83,8 +113,9 @@ func (c *Client) Snapshot(ctx context.Context, dir string) (Snapshot, error) {
 		s.originDigest = sha256.Sum256([]byte(origin))
 	}
 
+	mainRef, branchRef := trackingRef(remote, DefaultLiveBranch), trackingRef(remote, s.Branch)
 	refs, err := c.runGit(ctx, dir, "for-each-ref", "--format=%(refname) %(objectname)",
-		"refs/heads/main", "refs/remotes/origin/main", "refs/remotes/origin/"+s.Branch)
+		"refs/heads/main", mainRef, branchRef)
 	if err != nil {
 		return s, err
 	}
@@ -93,19 +124,19 @@ func (c *Client) Snapshot(ctx context.Context, dir string) (Snapshot, error) {
 		if ref == "refs/heads/main" {
 			s.LocalMain = oid
 		}
-		if ref == "refs/remotes/origin/main" {
+		if ref == mainRef {
 			s.OriginMain = oid
 		}
-		if ref == "refs/remotes/origin/"+s.Branch {
+		if ref == branchRef {
 			s.OriginBranch = oid
 		}
 	}
 	s.UpstreamExists = s.OriginBranch != ""
 	baseline := s.OriginBranch
 	if s.UpstreamExists {
-		s.ComparisonRef = "origin/" + s.Branch
+		s.ComparisonRef = remote + "/" + s.Branch
 	} else if s.OriginMain != "" {
-		baseline, s.ComparisonRef = s.OriginMain, "origin/main"
+		baseline, s.ComparisonRef = s.OriginMain, remote+"/main"
 	}
 	if baseline == "" || s.Revision == "" {
 		return s, nil
@@ -122,6 +153,17 @@ func (c *Client) Snapshot(ctx context.Context, dir string) (Snapshot, error) {
 	}
 	s.Ahead, s.Behind = &ahead, &behind
 	return s, nil
+}
+
+// Re-read the original remote even if a merge or checkout changes mise.toml.
+func (c *Client) resnapshot(ctx context.Context, dir string, expected Snapshot) (Snapshot, error) {
+	s, err := c.SnapshotFor(ctx, dir, expected.Remote)
+	s.managed = expected.managed
+	return s, err
+}
+
+func (s Snapshot) sameRemote(other Snapshot) bool {
+	return s.Remote == other.Remote && s.Origin == other.Origin && s.originDigest == other.originDigest
 }
 
 func originIdentity(dir, origin string) string {
@@ -158,17 +200,17 @@ func (s Snapshot) requireWritable(clean bool) error {
 	case s.Revision == "":
 		return newError(CodeUnbornHead, ErrUnbornHead, "The workspace has no checked-out commit.", "")
 	case s.DefaultBranch != DefaultLiveBranch:
-		return defaultMismatch()
+		return defaultMismatch(s.Remote)
 	case clean && s.Dirty:
 		return newError(CodeDirtyWorktree, ErrDirtyWorktree, "Save the changes in your workspace before continuing.", "")
 	case s.Origin == "":
-		return newError(CodeNoOrigin, ErrNoOrigin, "Configure the website repository as origin before continuing.", "")
+		return newError(CodeNoOrigin, ErrNoOrigin, "Configure the website repository as "+s.Remote+" before continuing.", "")
 	}
 	return nil
 }
 
-func defaultMismatch() error {
-	return newError(CodeDefaultBranchMismatch, ErrDefaultBranchMismatch, "The default branch must be main. Ask the developer to check origin.", "")
+func defaultMismatch(remote string) error {
+	return newError(CodeDefaultBranchMismatch, ErrDefaultBranchMismatch, "The default branch must be main. Ask the developer to check "+remote+".", "")
 }
 
 // CommitSubject reads the first line of the reviewed revision, independent of HEAD.
