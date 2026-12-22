@@ -1,0 +1,6 @@
+# Merge in the site directory alongside _config.yml.
+[takeoff.default]
+url = "https://r2ware.dev"
+site = "<site>"
+directory = "./_site"
+cdn_prefixes = ["assets-rev/"]

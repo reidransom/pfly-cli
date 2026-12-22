@@ -1,0 +1,45 @@
+# Merge into the Git root. Set the site and adapt every task directory.
+[tools]
+"github:reidransom/pfly-cli" = "latest"
+"github:reidransom/jigyll" = { version = "1.19.0", matching = "jigyll" }
+"github:reidransom/takeoff" = { version = "0.13.0", matching = "takeoff-v" }
+"github:reidransom/cdnware" = { version = "0.2.2", matching = "cdnware" }
+"github:reidransom/facet" = { version = "0.2.1", matching = "facet-v" }
+
+[env]
+PFLY_REPOSITORY = "https://r2ware.dev/git/<site>.git"
+
+[tasks.preview]
+dir = "docs"
+run = "jigyll up --json"
+
+[tasks.local-status]
+dir = "docs"
+run = "jigyll status --json"
+
+[tasks.remote-status]
+dir = "docs"
+run = 'takeoff site-status --json --api-key-env PFLY_API_TOKEN --url "$PFLY_API_ORIGIN" --expect-site "$PFLY_SITE" ${PFLY_BRANCH:+--branch "$PFLY_BRANCH"} ${PFLY_UPLOAD_ID:+--upload "$PFLY_UPLOAD_ID"}'
+
+[tasks.deploy-prepare]
+dir = "docs"
+run = 'takeoff prepare-deploy --json --api-key-env PFLY_API_TOKEN --url "$PFLY_API_ORIGIN" --expect-site "$PFLY_SITE" --branch "$PFLY_BRANCH"'
+
+[tasks.deploy-build]
+dir = "docs"
+shell = "bash -c"
+run = '''
+set -euo pipefail
+: "${PFLY_CDN_URL:?Missing prepared CDN URL}"
+jigyll build -q >&2
+cdnware --config - --rev-exclude search-data.json --rev-exclude file-tree-icons.svg _site |
+  facet --manifest - --cdn "$PFLY_CDN_URL" --match-revved --strict --in-place _site >/dev/null
+'''
+
+[tasks.deploy-upload]
+dir = "docs"
+run = 'takeoff upload --json --api-key-env PFLY_API_TOKEN --url "$PFLY_API_ORIGIN" --expect-site "$PFLY_SITE" --branch "$PFLY_BRANCH"'
+
+[tasks.deploy-finalize]
+dir = "docs"
+run = 'takeoff finalize --upload "$PFLY_UPLOAD_ID" --json --api-key-env PFLY_API_TOKEN --url "$PFLY_API_ORIGIN" --expect-site "$PFLY_SITE" --branch "$PFLY_BRANCH"'

@@ -46,6 +46,10 @@ doesn't establish that the website changed.
 
 ## Set up a website
 
+For guided setup in Codex, copy the full [pfly-setup directory](skills/pfly-setup/)
+to `~/.codex/skills/pfly-setup/` and invoke `$pfly-setup` in the website
+checkout. For Dash sites, include the website's HTTPS Git URL.
+
 Define `preview`, `local-status` and `remote-status` in the repository's
 root `mise.toml`. Choose one [deployment contract](docs/usage.md#developer-setup).
 
