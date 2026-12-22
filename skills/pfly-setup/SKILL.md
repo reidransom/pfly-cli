@@ -18,12 +18,12 @@ does not authorize a push, a deployment or changes to hosting settings.
 
 - Inspect the Git root, branch, edits, remotes, upstreams, mise tasks, site config, build scripts, ignore rules and deployment workflows before running project code. Preserve existing edits, unrelated tasks, compatible tool pins and the site's theme and base URL.
 - Identify the site source and output. In pfly-cli, preserve `docs` and `docs-build`. The source is `docs/` and the output is `docs/_site/`. A standalone Jigyll site often builds from the repository root.
-- Resolve the provider from the request or checkout. For Dash, use the canonical HTTPS website Git URL. Never derive it from the theme owner, forge name or public domain. If missing, ask for that URL and proceed with local tasks and build checks. Leave unresolved hosting settings out of the checkout.
+- Resolve the provider from the request or checkout. For Dash, use the canonical HTTPS website Git URL. Never derive it from the theme owner, forge name or public domain. If missing, ask the user for that URL; complete only local tasks and build checks until it is provided, and leave unresolved hosting settings out of the checkout.
 
 ## Wire up local serving
 
-Merge `preview`, `local-status` and the needed tools from [the mise template](assets/mise.toml)
-into a regular **root** `mise.toml`. Each required task needs its own `run`
+Merge `preview`, `local-status` and the needed tools from [assets/mise.toml](assets/mise.toml)
+(in this skill directory alongside `SKILL.md`) into a regular **root** `mise.toml`. Each required task needs its own `run`
 there. Omit `dir = "docs"` throughout for a root site. For nested sites,
 set each task's `dir` to the site source. Reuse compatible server tooling.
 
@@ -35,7 +35,7 @@ set each task's `dir` to the site source. Reuse compatible server tooling.
 
 ### Dash hosting
 
-1. Merge the remaining [mise settings and tasks](assets/mise.toml) into the Git root and [Takeoff settings](assets/project.toml) into `project.toml` **beside the site config**. Takeoff reads its current directory. Define all seven tasks together. Migrate any old `deploy` task out of that reserved name.
+1. Merge the remaining [assets/mise.toml](assets/mise.toml) settings and tasks into the Git root and [assets/project.toml](assets/project.toml) (both in this skill directory) into `project.toml` **beside the site config**. Takeoff reads its current directory. Define all seven tasks together. Migrate any old `deploy` task out of that reserved name.
 2. Replace `<site>` in both templates with the verified slug. Set `PFLY_REPOSITORY` in `[env]` to the literal `https://r2ware.dev/git/<site>.git` URL, preserving any Dash subdomain and non-default port. Match the service origin in Takeoff.
 3. Keep `remote-status`, `deploy-prepare`, `deploy-upload` and `deploy-finalize` independent of other tasks. Preserve `--api-key-env PFLY_API_TOKEN`, `--expect-site` and the optional branch and upload selectors for status. The Git helper supplies scoped grants. Keep secrets, dotenv imports and other `PFLY_*` assignments out of the configuration.
 4. Build once in `deploy-build` without credentials. Match the generated directory to Takeoff's `directory`. Use `PFLY_CDN_URL` for revisioned assets and route only `assets-rev/` to the CDN. Keep hosted pfly-theme URLs pinned and serve `assets/search-data.json` and `assets/file-tree-icons.svg` from the site origin. If nothing needs revisioning, omit CDNware and Facet, use `jigyll build -q >&2` and set `cdn_prefixes = []`.
@@ -54,16 +54,21 @@ releases, `PFLY_TARGET_URL` before deployment. Return `url`, `branch` and
 
 Include `"github:reidransom/pfly-cli"` in `[tools]` as in the template,
 preserving any compatible pin. Review the finished root `mise.toml` before
-trusting it. Run this in Bash from the Git root on macOS or Linux, even
-when the site lives in `docs/`. It uses the [official installer](https://mise.jdx.dev/installing-mise.html)
+trusting it. Run this POSIX shell snippet from the Git root on macOS or
+Linux, even when the site lives in `docs/`. It uses the [official installer](https://mise.jdx.dev/installing-mise.html)
 only when mise is missing.
 
-```bash
-set -eo pipefail
+```sh
+set -e
 if ! command -v mise >/dev/null 2>&1; then
   export PATH="$HOME/.local/bin:$PATH"
   if [ ! -x "$HOME/.local/bin/mise" ]; then
-    curl -fsSL https://mise.run | MISE_INSTALL_PATH="$HOME/.local/bin/mise" sh
+    installer="$(mktemp)"
+    trap 'rm -f "$installer"' EXIT
+    curl -fsSL https://mise.run -o "$installer"
+    MISE_INSTALL_PATH="$HOME/.local/bin/mise" sh "$installer"
+    rm -f "$installer"
+    trap - EXIT
   fi
 fi
 mise --version
@@ -72,10 +77,14 @@ mise install
 mise exec -- pfly --version
 ```
 
-Keep the `PATH` adjustment in subsequent shells if needed. Leave shell
-profiles and global tool settings unchanged. Resolve installation errors
-before running site commands. If `pfly --version` is unavailable or
-incompatible, use `mise exec -- pfly <args>` and document that invocation.
+Many agent environments run each command in a fresh, non-interactive shell.
+When `mise` is not on the default `PATH`, prepend `"$HOME/.local/bin"` to
+`PATH` (or invoke `"$HOME/.local/bin/mise"`) in subsequent commands rather
+than editing shell profiles or global tool settings. If network access or
+installation is blocked by the environment or awaiting approval, report the
+blocker and wait for the user. Resolve installation errors before running
+site commands. If `pfly --version` is unavailable or incompatible, run
+`mise exec -- pfly <args>` and document that invocation.
 
 ## Connect the Dash website remote
 
@@ -91,9 +100,11 @@ forge, preserve it and its upstreams. When the name is free, use
 `git remote add pfly <exact-website-git-url>`. Flag conflicts without
 overwriting remotes.
 
-Use `pfly login` if needed. Verify the default fetch mapping and fetch
-the selected remote (for example, `git fetch --no-tags pfly`) so status can
-compare revisions. For publication, the working branch must contain the
+Use `pfly login` if needed (`--no-browser` in headless sessions, and `--origin <url>`
+for a non-default Dash host); relay any sign-in URL and wait for the user to
+approve in their browser without asking for credentials in chat. Verify the
+default fetch mapping and fetch the selected remote (for example,
+`git fetch --no-tags pfly`) so status can compare revisions. For publication, the working branch must contain the
 website remote's `main`. An existing local `main` must equal or be an
 ancestor of that remote tip. Report missing or divergent history without
 seeding, resetting or force-pushing.

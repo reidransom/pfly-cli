@@ -46,9 +46,13 @@ doesn't establish that the website changed.
 
 ## Set up a website
 
-For guided setup in Codex, copy the full [pfly-setup directory](skills/pfly-setup/)
-to `~/.codex/skills/pfly-setup/` and invoke `$pfly-setup` in the website
-checkout. For Dash sites, include the website's HTTPS Git URL.
+For guided setup with an AI coding agent, copy the full
+[pfly-setup directory](skills/pfly-setup/) (`SKILL.md` and `assets/`) into your
+agent's skills directory (for example `~/.agents/skills/pfly-setup/`,
+`~/.claude/skills/pfly-setup/`, `~/.codex/skills/pfly-setup/`, or
+`${XDG_CONFIG_HOME:-~/.config}/opencode/skills/pfly-setup/`), then ask the
+agent to use the `pfly-setup` skill in the website checkout. For Dash sites,
+include the website's HTTPS Git URL.
 
 Define `preview`, `local-status` and `remote-status` in the repository's
 root `mise.toml`. Choose one [deployment contract](docs/usage.md#developer-setup).
