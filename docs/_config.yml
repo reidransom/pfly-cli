@@ -1,6 +1,6 @@
 title: CLI
 baseurl: ""
-remote_theme: https://cdn.r2ware.dev/pfly-theme/v1.0.0/
+remote_theme: https://pkg.pfly.dev/reid/pfly-theme/v1.1.0/
 navigation:
   - label: Home
     link: /
