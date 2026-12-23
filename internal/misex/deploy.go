@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"strings"
 	"time"
 
@@ -14,7 +15,12 @@ import (
 // DefaultDeployTimeout is the default for the share and publish flags.
 const DefaultDeployTimeout = 10 * time.Minute
 
-const deployOutputLimit = 64 << 10
+const (
+	deployOutputLimit   = 64 << 10
+	minAmbientSecretLen = 8
+)
+
+var ambientSecretName = regexp.MustCompile(`(^|_)(TOKEN|KEY|PASSWORD|PASSWD|SECRET|CREDENTIALS?|BEARER)$`)
 
 type DeployOptions struct {
 	Revision    string
@@ -85,13 +91,25 @@ func (c *Client) RunDeploy(ctx context.Context, repoRoot string, opts DeployOpti
 }
 
 // Redact both ambient credentials and grant material, including values
-// deliberately withheld from this process.
+// deliberately withheld from this process. Require suffix-matched names and a
+// minimum length for heuristic ambient variables so non-secret config flags
+// (for example *_TOKEN_STORAGE=1) do not corrupt output or trigger false
+// leak rejections.
 func (c *Client) taskSecrets(token string, extra []string) []string {
 	secrets := append([]string{token}, extra...)
 	for _, entry := range c.env {
 		name, value, _ := strings.Cut(entry, "=")
-		if value != "" && (name == "PFLY_GRANT_ID" || name == "R2WARE_PUBLISH_INTENT" || secretName.MatchString(name)) {
+		if value == "" {
+			continue
+		}
+		upper := strings.ToUpper(name)
+		switch upper {
+		case "PFLY_GRANT_ID", "R2WARE_PUBLISH_INTENT", "PFLY_API_TOKEN", "TAKEOFF_API_TOKEN", "DASH_API_TOKEN":
 			secrets = append(secrets, value)
+		default:
+			if len(value) >= minAmbientSecretLen && ambientSecretName.MatchString(upper) {
+				secrets = append(secrets, value)
+			}
 		}
 	}
 	return secrets
