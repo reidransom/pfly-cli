@@ -31,6 +31,7 @@ func TestManagedTakeoffUsesVerifiedDestination(t *testing.T) {
 			}
 			if err := os.WriteFile(filepath.Join(siteDir, "project.toml"), []byte(`[takeoff.default]
 site = "test"
+url = "https://r2ware.dev/"
 branch = "main"
 api_key_env = "OTHER_KEY"
 `), 0644); err != nil {

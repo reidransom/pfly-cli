@@ -38,8 +38,9 @@ func (p *project) readTarget(root string) error {
 	slug = strings.TrimSuffix(slug, ".git")
 	// Takeoff also accepts [takeoff] default = "https://origin/slug".
 	short, _ := targets["default"].(string)
+	url := target["url"]
 	if strings.TrimSuffix(short, "/") != origin+"/"+slug &&
-		(target["site"] != slug || target["url"] != nil && target["url"] != origin) {
+		(target["site"] != slug || url != nil && url != origin && url != origin+"/") {
 		return invalidContract("Match the default Takeoff site and service to PFLY_REPOSITORY.")
 	}
 	output, ok := literalDir(target["directory"], "_site")
