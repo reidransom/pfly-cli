@@ -17,11 +17,12 @@ import (
 )
 
 type stubGit struct {
-	root        string
-	err         error
-	calls       []string
-	remote      string
-	missingMain bool
+	root    string
+	err     error
+	calls   []string
+	remote  string
+	branch  string
+	missing bool
 }
 
 func (s *stubGit) RepoRoot(_ context.Context, dir string) (string, error) {
@@ -33,8 +34,8 @@ func (s *stubGit) RepoRoot(_ context.Context, dir string) (string, error) {
 }
 
 func (s *stubGit) RemoteHeadFor(ctx context.Context, dir, remote, branch string) (string, bool, error) {
-	s.remote = remote
-	if s.missingMain {
+	s.remote, s.branch = remote, branch
+	if s.missing {
 		return "", false, nil
 	}
 	return strings.Repeat("a", 40), true, nil
@@ -44,17 +45,22 @@ func (s *stubGit) SnapshotWithContract(_ context.Context, _, _ string) (gitx.Sna
 	return gitx.Snapshot{Branch: "design", Remote: gitx.DefaultRemote}, nil
 }
 
-func TestCheckRemoteMainNamesFallback(t *testing.T) {
+func TestCheckRemoteBranchNamesFallback(t *testing.T) {
 	g := &stubGit{}
 	d := New(Options{Git: g})
-	check := d.checkRemoteMain(t.Context(), ".", gitx.FallbackRemote, time.Second)
-	if !check.Passed || g.remote != "pfly" || !strings.Contains(check.Message, "on pfly") {
+	check := d.checkRemoteBranch(t.Context(), ".", gitx.FallbackRemote, "feature/new-header", time.Second)
+	if !check.Passed || g.remote != "pfly" || g.branch != "feature/new-header" || !strings.Contains(check.Message, "on pfly") {
 		t.Fatalf("unexpected remote %q or result %+v", g.remote, check)
 	}
-	g.missingMain = true
-	check = d.checkRemoteMain(t.Context(), ".", gitx.FallbackRemote, time.Second)
-	if check.Passed || !strings.Contains(check.Message, "on pfly") || !strings.Contains(check.Hint, "git push pfly main") {
-		t.Fatalf("unexpected missing-main guidance: %+v", check)
+	g.missing = true
+	check = d.checkRemoteBranch(t.Context(), ".", gitx.FallbackRemote, "placeholder", time.Second)
+	if check.Passed || !strings.Contains(check.Message, "placeholder is missing on pfly") || !strings.Contains(check.Hint, "git push pfly HEAD") {
+		t.Fatalf("unexpected missing-branch guidance: %+v", check)
+	}
+	g.remote = ""
+	check = d.checkRemoteBranch(t.Context(), ".", gitx.FallbackRemote, "", time.Second)
+	if !check.Passed || g.remote != "" || !strings.Contains(check.Message, "Detached HEAD") {
+		t.Fatalf("unexpected detached probe: %+v", check)
 	}
 }
 
@@ -167,7 +173,7 @@ func TestDoctorRun_AllChecksPassWithRealHTTPServer(t *testing.T) {
 
 	wantOrder := []string{
 		CheckGitRepo,
-		CheckRemoteMain,
+		CheckRemoteBranch,
 		CheckMiseTOML,
 		CheckRequiredTasks,
 		CheckMiseInstall,

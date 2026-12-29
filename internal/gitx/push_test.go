@@ -145,14 +145,14 @@ func TestFallbackRemoteOperations(t *testing.T) {
 		t.Fatalf("remote main: %s %t %v", got, exists, err)
 	}
 	r, err := g.client.SyncRepository(ctx, dir, dash)
-	if err != nil || r.After != live || !slices.Equal(r.Integrated, []string{"pfly/preview", "pfly/main"}) {
+	if err != nil || r.After != working || !slices.Equal(r.Integrated, []string{"pfly/preview"}) {
 		t.Fatalf("sync: %+v %v", r, err)
 	}
 	if changed, err := g.client.SyncConfigChanged(ctx, dir, r); err != nil || !changed {
 		t.Fatalf("config after sync: %t %v", changed, err)
 	}
 	s, err := g.client.SnapshotWithContract(ctx, dir, dash)
-	if err != nil || s.OriginMain != live || s.OriginBranch != working || s.ComparisonRef != "pfly/preview" || s.DefaultBranch != "main" {
+	if err != nil || s.OriginBranch != working || s.ComparisonRef != "pfly/preview" {
 		t.Fatalf("snapshot after fetch: %+v %v", s, err)
 	}
 

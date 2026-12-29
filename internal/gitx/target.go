@@ -17,14 +17,11 @@ import (
 const (
 	// DefaultOrigin is the default r2ware origin used to expand bare site slugs.
 	DefaultOrigin = auth.DefaultOrigin
-	// DefaultLiveBranch is the default live/production branch name when origin/HEAD is unset.
+	// DefaultLiveBranch is the live hosting key, never a source fallback.
 	DefaultLiveBranch = "main"
 )
 
-var (
-	slugPattern   = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$`)
-	branchPattern = regexp.MustCompile(`^[a-z](?:[a-z0-9-]{0,30}[a-z0-9])?$`)
-)
+var slugPattern = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$`)
 
 // TargetKind describes how a repository argument was classified by ParseRepoTarget.
 type TargetKind string
@@ -46,30 +43,6 @@ type RepoTarget struct {
 	Slug      string
 	LocalPath string
 	IsBare    bool
-}
-
-// ValidateBranchName validates a working branch name against Dash's branch grammar
-// (^[a-z](?:[a-z0-9-]{0,30}[a-z0-9])?$) and rejects reserved live branch names ("main", "live").
-func ValidateBranchName(name string) error {
-	trimmed := strings.TrimSpace(name)
-	if trimmed == "" {
-		return newError(CodeInvalidBranchName, ErrInvalidBranchName, "branch name is required", "")
-	}
-	if trimmed != name {
-		return newError(CodeInvalidBranchName, ErrInvalidBranchName,
-			fmt.Sprintf("invalid branch name %q", name),
-			"branch name must not contain leading or trailing whitespace")
-	}
-	if trimmed == "main" || trimmed == "live" {
-		return newError(CodeInvalidBranchName, ErrInvalidBranchName,
-			fmt.Sprintf("branch name %q is reserved and cannot be used as a working branch", trimmed), "")
-	}
-	if !branchPattern.MatchString(trimmed) {
-		return newError(CodeInvalidBranchName, ErrInvalidBranchName,
-			fmt.Sprintf("invalid branch name %q", trimmed),
-			"branch name must be 1-32 lowercase letters, digits, or hyphens, starting with a letter and not ending with a hyphen")
-	}
-	return nil
 }
 
 // ParseRepoTarget parses a repository target specified as an HTTPS/HTTP/SSH URL,

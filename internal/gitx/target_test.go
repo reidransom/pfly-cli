@@ -4,7 +4,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -238,57 +237,6 @@ func TestParseRepoTarget(t *testing.T) {
 				t.Errorf("IsBare = %v, want %v", got.IsBare, tc.wantIsBare)
 			}
 		})
-	}
-}
-
-func TestValidateBranchName(t *testing.T) {
-	t.Parallel()
-
-	valid := []string{
-		"a",
-		"ab",
-		"a1",
-		"preview",
-		"holiday",
-		"spring-2026",
-		"a" + strings.Repeat("b", 31), // 32 chars (max)
-		"a-" + strings.Repeat("0", 29) + "z",
-	}
-	for _, name := range valid {
-		if err := ValidateBranchName(name); err != nil {
-			t.Errorf("ValidateBranchName(%q) unexpected error: %v", name, err)
-		}
-	}
-
-	invalid := []string{
-		"",
-		"   ",
-		" preview",
-		"preview ",
-		"main",
-		"live",
-		"1preview",
-		"-preview",
-		"preview-",
-		"Preview",
-		"feat/holiday",
-		"my_branch",
-		"my.branch",
-		"a" + strings.Repeat("b", 32), // 33 chars (too long)
-	}
-	for _, name := range invalid {
-		err := ValidateBranchName(name)
-		if err == nil {
-			t.Errorf("ValidateBranchName(%q) succeeded, want error", name)
-			continue
-		}
-		if !errors.Is(err, ErrInvalidBranchName) {
-			t.Errorf("ValidateBranchName(%q) error %v does not wrap ErrInvalidBranchName", name, err)
-		}
-		var gErr *Error
-		if !errors.As(err, &gErr) || gErr.Code != CodeInvalidBranchName {
-			t.Errorf("ValidateBranchName(%q) expected code %q, got %#v", name, CodeInvalidBranchName, err)
-		}
 	}
 }
 

@@ -14,15 +14,15 @@ import (
 // Snapshot is a local observation. Empty branch and revision denote detached
 // and unborn HEAD respectively. Missing tracking refs have empty OIDs.
 type Snapshot struct {
-	Branch, Revision, DefaultBranch     string
-	Remote                              string // Selected Git remote name.
-	Origin                              string // Canonical repository identity without credentials.
-	Dirty                               bool
-	Operation                           string
-	LocalMain, OriginMain, OriginBranch string
-	UpstreamExists                      bool
-	ComparisonRef                       string
-	Ahead, Behind                       *int
+	Branch, Revision string
+	Remote           string // Selected Git remote name.
+	Origin           string // Canonical repository identity without credentials.
+	Dirty            bool
+	Operation        string
+	OriginBranch     string
+	UpstreamExists   bool
+	ComparisonRef    string
+	Ahead, Behind    *int
 	// Retain exact identity across Git operations without storing URL credentials.
 	originDigest [sha256.Size]byte
 	gitDir       string
@@ -125,10 +125,6 @@ func (c *Client) SnapshotFor(ctx context.Context, dir, remote string) (Snapshot,
 			return s, wrapError(CodeGitCommand, ErrGitCommand, err, "Cannot inspect unfinished Git operations.", "")
 		}
 	}
-	s.DefaultBranch, err = c.defaultBranch(ctx, dir, remote)
-	if err != nil {
-		return s, err
-	}
 	origin, err := c.RemoteURL(ctx, dir, remote)
 	if err != nil && !errors.Is(err, ErrNoOrigin) {
 		return s, err
@@ -138,35 +134,27 @@ func (c *Client) SnapshotFor(ctx context.Context, dir, remote string) (Snapshot,
 		s.originDigest = sha256.Sum256([]byte(origin))
 	}
 
-	mainRef, branchRef := trackingRef(remote, DefaultLiveBranch), trackingRef(remote, s.Branch)
-	refs, err := c.runGit(ctx, dir, "for-each-ref", "--format=%(refname) %(objectname)",
-		"refs/heads/main", mainRef, branchRef)
+	if s.Branch == "" || s.Origin == "" {
+		return s, nil
+	}
+	branchRef := trackingRef(remote, s.Branch)
+	refs, err := c.runGit(ctx, dir, "for-each-ref", "--format=%(refname) %(objectname)", branchRef)
 	if err != nil {
 		return s, err
 	}
 	for line := range strings.Lines(refs.Stdout) {
 		ref, oid, _ := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
-		if ref == "refs/heads/main" {
-			s.LocalMain = oid
-		}
-		if ref == mainRef {
-			s.OriginMain = oid
-		}
 		if ref == branchRef {
 			s.OriginBranch = oid
+			s.UpstreamExists = true
+			s.ComparisonRef = remote + "/" + s.Branch
+			break
 		}
 	}
-	s.UpstreamExists = s.OriginBranch != ""
-	baseline := s.OriginBranch
-	if s.UpstreamExists {
-		s.ComparisonRef = remote + "/" + s.Branch
-	} else if s.OriginMain != "" {
-		baseline, s.ComparisonRef = s.OriginMain, remote+"/main"
-	}
-	if baseline == "" || s.Revision == "" {
+	if !s.UpstreamExists || s.Revision == "" {
 		return s, nil
 	}
-	counts, err := c.runGit(ctx, dir, "rev-list", "--left-right", "--count", s.Revision+"..."+baseline, "--")
+	counts, err := c.runGit(ctx, dir, "rev-list", "--left-right", "--count", s.Revision+"..."+s.OriginBranch, "--")
 	if err != nil {
 		return s, err
 	}
@@ -231,10 +219,6 @@ func (s Snapshot) RequireCheckout(clean bool) error {
 		return newError(CodeNoOrigin, ErrNoOrigin, "Configure the website repository as "+s.Remote+" before continuing.", "")
 	}
 	return nil
-}
-
-func defaultMismatch(remote string) error {
-	return newError(CodeDefaultBranchMismatch, ErrDefaultBranchMismatch, "The default branch must be main. Ask the developer to check "+remote+".", "")
 }
 
 // CommitSubject reads the first line of the reviewed revision, independent of HEAD.

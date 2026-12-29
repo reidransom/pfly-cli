@@ -26,13 +26,13 @@ type SyncResult struct {
 	start            Snapshot
 }
 
-// Sync integrates both tips from origin for an unmanaged checkout.
+// Sync integrates the same-named branch from origin for an unmanaged checkout.
 func (c *Client) Sync(ctx context.Context, dir string) (SyncResult, error) {
 	return c.SyncRepository(ctx, dir, "")
 }
 
-// SyncRepository resolves the remote once and fetches both tips before
-// integrating either. The caller holds the writer lock through setup.
+// SyncRepository integrates only the checked-out branch from the verified
+// website remote. The caller holds the writer lock through setup.
 func (c *Client) SyncRepository(ctx context.Context, dir, repository string) (SyncResult, error) {
 	start, err := c.SnapshotWithContract(ctx, dir, repository)
 	r := SyncResult{start: start, Branch: start.Branch, Before: start.Revision, After: start.Revision, Integrated: []string{}}
@@ -42,44 +42,35 @@ func (c *Client) SyncRepository(ctx context.Context, dir, repository string) (Sy
 	if err := start.RequireWorkingBranch(true); err != nil {
 		return r, err
 	}
-	heads, err := c.FetchFor(ctx, dir, start, start.Branch)
+	r.FailedSource = start.Remote + "/" + start.Branch
+	tip, err := c.fetchBranch(ctx, dir, start)
 	if err != nil {
 		return r, err
 	}
-	for _, tip := range []struct{ name, oid string }{{start.Branch, heads.Working}, {DefaultLiveBranch, heads.Main}} {
-		if tip.oid == "" {
-			continue
-		}
-		r.FailedSource = start.Remote + "/" + tip.name
-		contained, err := c.IsAncestor(ctx, dir, tip.oid, r.After)
-		if err != nil {
-			return r, err
-		}
-		s, err := c.resnapshot(ctx, dir, start)
-		if err != nil {
-			return r, err
-		}
-		if !s.sameRemote(start) || s.Branch != start.Branch || s.Revision != r.After ||
-			s.OriginMain != heads.Main || (heads.Working != "" && s.OriginBranch != heads.Working) {
-			return r, newError(CodeWorkspaceChanged, ErrWorkspaceChanged, "The workspace changed during sync. Check its status before trying again.", "")
-		}
-		if err := s.RequireWorkingBranch(true); err != nil {
-			return r, err
-		}
-		// The fetch or a previous merge may have changed a push URL or
-		// introduced a second matching remote without changing our fetch URL.
-		if err := c.verifyManagedDestination(ctx, dir, start); err != nil {
-			return r, err
-		}
-		if contained {
-			r.FailedSource = ""
-			continue
-		}
-		if err := c.mergeSyncTip(ctx, dir, s, tip.oid, &r); err != nil {
-			return r, err
-		}
+	contained, err := c.IsAncestor(ctx, dir, tip, start.Revision)
+	if err != nil {
+		return r, err
 	}
-	return r, nil
+	current, err := c.resnapshot(ctx, dir, start)
+	if err != nil {
+		return r, err
+	}
+	if !current.sameRemote(start) || current.gitDir != start.gitDir || current.Branch != start.Branch ||
+		current.Revision != start.Revision || current.OriginBranch != tip {
+		return r, workspaceChanged()
+	}
+	if err := current.RequireWorkingBranch(true); err != nil {
+		return r, err
+	}
+	if err := c.verifyManagedDestination(ctx, dir, start); err != nil {
+		return r, err
+	}
+	if contained {
+		r.FailedSource = ""
+		return r, nil
+	}
+	err = c.mergeSyncTip(ctx, dir, current, tip, &r)
+	return r, err
 }
 
 func (c *Client) mergeSyncTip(ctx context.Context, dir string, before Snapshot, oid string, r *SyncResult) error {
@@ -122,10 +113,13 @@ func (c *Client) mergeSyncTip(ctx context.Context, dir string, before Snapshot, 
 	r.After, r.Changed = after.Revision, true
 	r.Integrated = append(r.Integrated, r.FailedSource)
 	r.FailedSource = ""
-	return after.RequireWorkingBranch(true)
+	if err := after.RequireWorkingBranch(true); err != nil {
+		return err
+	}
+	return c.verifyManagedDestination(cleanup, dir, before)
 }
 
-// SyncConfigChanged checks the retained revisions, including partial progress,
+// SyncConfigChanged checks the integrated revision
 // and verifies the checkout again before the caller trusts a new configuration.
 func (c *Client) SyncConfigChanged(ctx context.Context, dir string, r SyncResult) (bool, error) {
 	diff, err := c.execGit(ctx, dir, "diff", "--quiet", "--no-ext-diff", r.Before, r.After, "--", "mise.toml")

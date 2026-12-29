@@ -17,7 +17,7 @@ import (
 // Contract check identifiers executed in order by Doctor.Run.
 const (
 	CheckGitRepo          = "git_repo"
-	CheckRemoteMain       = "remote_main"
+	CheckRemoteBranch     = "remote_branch"
 	CheckMiseTOML         = "mise_toml"
 	CheckRequiredTasks    = "required_tasks"
 	CheckMiseInstall      = "mise_install"
@@ -135,7 +135,7 @@ func (d *Doctor) Run(ctx context.Context, repoDir string, timeout time.Duration)
 		Message: fmt.Sprintf("Git repository found at %s.", repoRoot),
 	})
 
-	// 2. Probe main independently of missing tasks on unmanaged sites.
+	// 2. Probe the current branch independently of missing tasks on unmanaged sites.
 	contract, contractErr := misex.ReadContract(repoRoot)
 	var snapshot gitx.Snapshot
 	var snapshotErr error
@@ -146,12 +146,12 @@ func (d *Doctor) Run(ctx context.Context, repoDir string, timeout time.Duration)
 	}
 	if snapshotErr != nil {
 		addCheck(Check{
-			Name:    CheckRemoteMain,
+			Name:    CheckRemoteBranch,
 			Message: "Could not determine the website remote.",
 			Hint:    errorSummary(snapshotErr, "Check the root mise.toml and website remote configuration."),
 		})
 	} else {
-		addCheck(d.checkRemoteMain(ctx, repoRoot, snapshot.Remote, timeout))
+		addCheck(d.checkRemoteBranch(ctx, repoRoot, snapshot.Remote, snapshot.Branch, timeout))
 	}
 
 	// 3. mise_toml
@@ -293,31 +293,32 @@ func (d *Doctor) Run(ctx context.Context, repoDir string, timeout time.Duration)
 	return report
 }
 
-func (d *Doctor) checkRemoteMain(ctx context.Context, repoRoot, remote string, timeout time.Duration) Check {
+func (d *Doctor) checkRemoteBranch(ctx context.Context, repoRoot, remote, branch string, timeout time.Duration) Check {
+	check := Check{Name: CheckRemoteBranch}
+	if branch == "" {
+		check.Passed = true
+		check.Message = "Detached HEAD has no branch to sync. Use Git to check out a branch to sync changes."
+		return check
+	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	_, exists, err := d.git.RemoteHeadFor(ctx, repoRoot, remote, gitx.DefaultLiveBranch)
-	check := Check{Name: CheckRemoteMain}
+	_, exists, err := d.git.RemoteHeadFor(ctx, repoRoot, remote, branch)
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		check.Message = "Timed out checking main on " + remote + "."
+		check.Message = "Timed out checking " + branch + " on " + remote + "."
 		check.Hint = "Check your connection or retry with a longer --timeout."
 	case errors.Is(err, gitx.ErrNoOrigin):
 		check.Message = "The repository has no " + remote + " remote."
 		check.Hint = "Connect the website repository with git remote add " + remote + " <url>."
 	case err != nil:
-		check.Message = "Could not inspect main on " + remote + "."
+		check.Message = "Could not inspect " + branch + " on " + remote + "."
 		check.Hint = "Check the " + remote + " URL, network connection and repository access with git ls-remote --heads " + remote + "."
 	case !exists:
-		check.Message = "The main branch is missing on " + remote + "."
-		push := "git push " + remote + " main"
-		if remote == gitx.DefaultRemote {
-			push = "git push -u origin main"
-		}
-		check.Hint = "Commit the website and root mise.toml, then run " + push + "."
+		check.Message = "The branch " + branch + " is missing on " + remote + "."
+		check.Hint = "To create its online counterpart, review your work and run git push " + remote + " HEAD."
 	default:
 		check.Passed = true
-		check.Message = "The main branch exists on " + remote + "."
+		check.Message = "The branch " + branch + " exists on " + remote + "."
 	}
 	return check
 }

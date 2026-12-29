@@ -691,8 +691,8 @@ printf '{"url":"https://example.com","branch":"preview","environment":"preview"}
 	if _, err := os.Stat(filepath.Join(clonedDir, "pfly.toml")); !os.IsNotExist(err) {
 		t.Fatalf("unexpected pfly.toml in fixture repo")
 	}
-	if branch := runGitOrFail(t, realGit, env, clonedDir, "symbolic-ref", "--short", "HEAD"); branch != "preview" {
-		t.Fatalf("branch after open #1 = %q, want preview", branch)
+	if branch := runGitOrFail(t, realGit, env, clonedDir, "symbolic-ref", "--short", "HEAD"); branch != "main" {
+		t.Fatalf("branch after open #1 = %q, want main", branch)
 	}
 
 	// Introduce both tracked modification and untracked local file to confirm preservation.
@@ -720,7 +720,7 @@ printf '{"url":"https://example.com","branch":"preview","environment":"preview"}
 		t.Fatalf("pfly open #2 invalid JSON: %v\nraw:\n%s", err, openOut2)
 	}
 	if openJSON["ok"] != true || openJSON["command"] != "open" || openJSON["workspace"] != clonedDir ||
-		openJSON["branch"] != "preview" || openJSON["local_preview_url"] != previewSrv.URL ||
+		openJSON["branch"] != "main" || openJSON["local_preview_url"] != previewSrv.URL ||
 		openJSON["live_website_changed"] != false {
 		t.Errorf("unexpected open #2 JSON payload: %+v", openJSON)
 	}
@@ -755,17 +755,17 @@ printf '{"url":"https://example.com","branch":"preview","environment":"preview"}
 		t.Fatalf("pfly preview #2 invalid JSON: %v\nraw:\n%s", err, prevOut2)
 	}
 	if previewJSON["ok"] != true || previewJSON["command"] != "preview" || previewJSON["workspace"] != clonedDir ||
-		previewJSON["branch"] != "preview" || previewJSON["local_preview_url"] != previewSrv.URL ||
+		previewJSON["branch"] != "main" || previewJSON["local_preview_url"] != previewSrv.URL ||
 		previewJSON["live_website_changed"] != false {
 		t.Errorf("unexpected preview #2 JSON payload: %+v", previewJSON)
 	}
 
-	// Confirm edits remain intact, branch stays preview, and deploy was never invoked.
+	// Confirm edits remain intact, branch stays main, and deploy was never invoked.
 	if got, err := os.ReadFile(indexPath); err != nil || string(got) != editedHeadline {
 		t.Fatalf("index.md after preview #2 = %q (err=%v), want %q", string(got), err, editedHeadline)
 	}
-	if branch := runGitOrFail(t, realGit, env, clonedDir, "symbolic-ref", "--short", "HEAD"); branch != "preview" {
-		t.Fatalf("branch after preview #2 = %q, want preview", branch)
+	if branch := runGitOrFail(t, realGit, env, clonedDir, "symbolic-ref", "--short", "HEAD"); branch != "main" {
+		t.Fatalf("branch after preview #2 = %q, want main", branch)
 	}
 	if _, err := os.Stat(deployMarker); !os.IsNotExist(err) {
 		t.Fatalf("deploy task must never be invoked by open or preview")
@@ -987,7 +987,7 @@ printf '{"url":"https://expfly-preview.r2ware.app","branch":"preview","environme
 	if docErr != "" {
 		t.Errorf("pfly doctor unexpected stderr:\n%s", docErr)
 	}
-	expectedChecks := []string{"git_repo", "remote_main", "mise_toml", "required_tasks", "mise_install", "task_preview", "task_local_status", "task_remote_status"}
+	expectedChecks := []string{"git_repo", "remote_branch", "mise_toml", "required_tasks", "mise_install", "task_preview", "task_local_status", "task_remote_status"}
 	for _, checkName := range expectedChecks {
 		if !strings.Contains(docOut, "✓ "+checkName+":") {
 			t.Errorf("pfly doctor stdout missing passing check %q:\n%s", checkName, docOut)
@@ -1379,13 +1379,15 @@ run = "exit 99"
 		checkFailure(append(slices.Clone(baseEnv), "E2E_PREVIEW_FAIL=malformed"), "preview_failed", "Could not start Local Preview.",
 			"Ask the developer to check the Local Preview setup.", "debug: Authorization: Bearer [REDACTED]")
 
-		// Failure: dirty worktree on main -> safe rejection with human message.
-		runGitOrFail(t, realGit, baseEnv, clonedDir, "checkout", "main")
+		// Local Preview includes edits on main without changing the checkout.
 		if err := os.WriteFile(filepath.Join(clonedDir, "index.md"), []byte("# Dirty on main\n"), 0o644); err != nil {
 			t.Fatalf("write dirty file: %v", err)
 		}
-		checkFailure(baseEnv, "dirty_worktree", "Your website has unsaved local changes.",
-			"Save or set aside your edits before switching working versions.", "save, commit, or discard your local changes before switching branches")
+		out, diag, exit := runPfly(t, baseEnv, clonedDir, "preview", "--no-browser", "--json")
+		assertNoSecrets(t, "dirty preview", out+diag, allSecrets...)
+		if exit != 0 || diag != "" || !strings.Contains(out, `"main"`) {
+			t.Fatalf("dirty preview: exit %d stdout=%q stderr=%q", exit, out, diag)
+		}
 		if runGitOrFail(t, realGit, baseEnv, clonedDir, "branch", "--show-current") != "main" ||
 			runGitOrFail(t, realGit, baseEnv, clonedDir, "diff", "--name-only") != "index.md" {
 			t.Fatal("preview switched working versions or lost the local edit")

@@ -256,42 +256,9 @@ func (c *Client) CurrentBranch(ctx context.Context, repoDir string) (string, err
 	}
 	branch, ok := strings.CutPrefix(strings.TrimSuffix(res.Stdout, "\n"), "refs/heads/")
 	if !ok || branch == "" {
-		return "", newError(CodeDetachedHead, ErrDetachedHead,
-			"repository is in a detached HEAD state",
-			"check out a branch before continuing")
+		return "", newError(CodeInvalidBranchName, ErrInvalidBranchName, "HEAD does not point to a local Git branch.", "")
 	}
 	return branch, nil
-}
-
-// DefaultBranch returns the repository's default/live branch name by checking
-// refs/remotes/origin/HEAD and falling back to "main".
-func (c *Client) DefaultBranch(ctx context.Context, repoDir string) (string, error) {
-	return c.defaultBranch(ctx, repoDir, DefaultRemote)
-}
-
-func (c *Client) defaultBranch(ctx context.Context, repoDir, remote string) (string, error) {
-	res, err := c.execGit(ctx, repoDir, "symbolic-ref", "-q", trackingRef(remote, "HEAD"))
-	if err != nil {
-		if res.ExitCode == 1 {
-			return DefaultLiveBranch, nil
-		}
-		return "", classifyGitError("determine default git branch", res, err)
-	}
-	ref := strings.TrimSpace(res.Stdout)
-	branch := strings.TrimPrefix(ref, trackingRef(remote, ""))
-	if branch == "" {
-		return DefaultLiveBranch, nil
-	}
-	return branch, nil
-}
-
-// IsClean reports whether the Git working tree at repoDir has no staged, unstaged, or untracked changes.
-func (c *Client) IsClean(ctx context.Context, repoDir string) (bool, error) {
-	res, err := c.execGit(ctx, repoDir, "status", "--porcelain", "--untracked-files=all")
-	if err != nil {
-		return false, classifyGitError("check git status", res, err)
-	}
-	return strings.TrimSpace(res.Stdout) == "", nil
 }
 
 func (c *Client) cloneRepo(ctx context.Context, repoURL, targetDir string) error {
@@ -317,14 +284,6 @@ func (c *Client) isBareRepository(ctx context.Context, dir string) (bool, error)
 		return false, classifyGitError("inspect git repository", res, err)
 	}
 	return strings.TrimSpace(res.Stdout) == "true", nil
-}
-
-func (c *Client) revParse(ctx context.Context, repoDir, ref string) (string, error) {
-	res, err := c.runGit(ctx, repoDir, "rev-parse", "--verify", ref)
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(res.Stdout), nil
 }
 
 // IsAncestor reports whether the first revision is contained in the second.

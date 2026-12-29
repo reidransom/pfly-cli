@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -23,7 +22,7 @@ func newSyncCommand(app *App) *cobra.Command {
 	var dir string
 	cmd := &cobra.Command{
 		Use:   "sync",
-		Short: "Bring online changes into your working version",
+		Short: "Bring changes from the matching website branch into the current checkout",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
@@ -39,7 +38,7 @@ func newSyncCommand(app *App) *cobra.Command {
 			}
 			report := syncReport{SyncResult: result}
 			var setupErr error
-			if result.Changed && (result.Recovery == "" || result.MergeAborted) {
+			if result.Changed && err == nil {
 				setupErr = w.prepareSync(ctx, result)
 			}
 			return report.render(app.Printer, err, setupErr)
@@ -91,11 +90,7 @@ func (r syncReport) render(p *output.Printer, err, setupErr error) error {
 		return nil
 	}
 	if r.Changed {
-		sources := make([]string, len(r.Integrated))
-		for i, ref := range r.Integrated {
-			sources[i] = "the " + onlineSource(ref)
-		}
-		p.Linef("Updated %s with changes from %s.", r.Branch, strings.Join(sources, " and "))
+		p.Linef("Updated %s with changes from the %s.", r.Branch, onlineSource(r.Integrated[0]))
 	} else if failure == nil {
 		p.Linef("Your working version %s is up to date.", r.Branch)
 	}
@@ -107,13 +102,6 @@ func (r syncReport) render(p *output.Printer, err, setupErr error) error {
 	}
 	for _, path := range r.ConflictingFiles {
 		p.Notice(fmt.Sprintf("Conflicting file %q", path))
-	}
-	if setup != nil && err != nil {
-		display := presentError("sync", setupErr, setup, "", p.IsVerbose())
-		p.Notice(display.message)
-		if display.details != "" {
-			p.Verbosef("%s", display.details)
-		}
 	}
 	return failure
 }

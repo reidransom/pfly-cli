@@ -11,43 +11,54 @@ import (
 	"github.com/reidransom/pfly-cli/internal/execx"
 )
 
-func TestSyncWorkingAndLive(t *testing.T) {
-	t.Parallel()
-	g := newTestGitEnv(t)
-	bare := g.initBareRepo("site.git", "main", false)
-	dir, other := g.snapshotDir(bare), g.snapshotDir(bare)
-	base := g.snapshot(dir).Revision
-	g.runGit(dir, "config", "merge.ff", "false")
-	g.runGit(dir, "config", "core.editor", "false")
-	g.runGit(other, "switch", "main")
-	live := g.commitFile(other, "about", "live", "update")
-	g.runGit(other, "push", "origin", "main")
-	r, err := g.client.Sync(t.Context(), dir)
-	if err != nil || r.Before != base || r.After != live || !r.Changed || !slices.Equal(r.Integrated, []string{"origin/main"}) {
-		t.Fatalf("first sync: %+v, %v", r, err)
-	}
-
-	local := g.commitFile(dir, "local", "local", "work")
-	g.runGit(other, "switch", "-C", "preview")
-	remote := g.commitFile(other, "shared", "shared", "online")
-	g.runGit(other, "push", "origin", "preview")
-	g.runGit(other, "switch", "main")
-	live = g.commitFile(other, "about", "new", "live")
-	g.runGit(other, "push", "origin", "main")
-	refs := g.runGit(bare, "show-ref")
-	r, err = g.client.Sync(t.Context(), dir)
-	if err != nil || r.Before != local || !r.Changed || !slices.Equal(r.Integrated, []string{"origin/preview", "origin/main"}) {
-		t.Fatalf("divergent tips: %+v, %v", r, err)
-	}
-	if parents := g.runGit(dir, "rev-parse", "HEAD^1^1", "HEAD^1^2", "HEAD^2"); parents != local+"\n"+remote+"\n"+live {
-		t.Fatalf("unexpected history: %s", parents)
-	}
-	replay, err := g.client.Sync(t.Context(), dir)
-	if err != nil || replay.Changed || replay.After != r.After || len(replay.Integrated) != 0 {
-		t.Fatalf("unexpected replay: %+v, %v", replay, err)
-	}
-	if s := g.snapshot(dir); s.RequireWorkingBranch(true) != nil || s.Branch != "preview" || s.LocalMain != base || s.Revision != r.After || refs != g.runGit(bare, "show-ref") {
-		t.Fatalf("unexpected state: %+v", s)
+func TestSyncMatchingBranchOnly(t *testing.T) {
+	for _, branch := range []string{"main", "placeholder", "v2", "feature/new-header", "(detached)"} {
+		t.Run(branch, func(t *testing.T) {
+			t.Parallel()
+			g := newTestGitEnv(t)
+			website := g.initBareRepo("site.git", "trunk", false)
+			forge := g.initBareRepo("forge.git", "trunk", false)
+			dir, other := g.snapshotDir(website), g.snapshotDir(website)
+			g.runGit(dir, "remote", "rename", "origin", "pfly")
+			g.runGit(dir, "remote", "add", "origin", forge)
+			g.runGit(dir, "fetch", "origin")
+			g.runGit(dir, "switch", "-c", branch)
+			g.runGit(dir, "branch", "--set-upstream-to=origin/trunk")
+			g.runGit(dir, "config", "merge.ff", "false")
+			g.runGit(dir, "config", "core.editor", "false")
+			base := g.runGit(dir, "rev-parse", "HEAD")
+			g.runGit(other, "switch", "-c", branch)
+			first := g.commitFile(other, "shared", "remote", "new branch")
+			g.runGit(other, "push", "origin", branch)
+			remote := "pfly/" + branch
+			r, err := g.client.SyncRepository(t.Context(), dir, website)
+			if err != nil || r.Before != base || r.After != first || !r.Changed || !slices.Equal(r.Integrated, []string{remote}) {
+				t.Fatalf("first sync: %+v, %v", r, err)
+			}
+			local := g.commitFile(dir, "local", "local", "work")
+			tip := g.commitFile(other, "shared", "shared", "online")
+			g.runGit(other, "push", "origin", branch)
+			if branch != "main" {
+				g.commitFile(other, "live", "independent", "live")
+				g.runGit(other, "push", "origin", "HEAD:main")
+			}
+			refs := g.runGit(website, "show-ref")
+			r, err = g.client.SyncRepository(t.Context(), dir, website)
+			if err != nil || r.Before != local || !r.Changed || !slices.Equal(r.Integrated, []string{remote}) {
+				t.Fatalf("divergent tips: %+v, %v", r, err)
+			}
+			if parents := g.runGit(dir, "rev-parse", "HEAD^1", "HEAD^2"); parents != local+"\n"+tip {
+				t.Fatalf("unexpected history: %s", parents)
+			}
+			replay, err := g.client.SyncRepository(t.Context(), dir, website)
+			if err != nil || replay.Changed || replay.After != r.After || len(replay.Integrated) != 0 {
+				t.Fatalf("unexpected replay: %+v, %v", replay, err)
+			}
+			if s := g.snapshot(dir); s.RequireWorkingBranch(true) != nil || s.Branch != branch || s.Revision != r.After ||
+				g.runGit(dir, "rev-parse", "--abbrev-ref", "@{upstream}") != "origin/trunk" || refs != g.runGit(website, "show-ref") {
+				t.Fatalf("unexpected state: %+v", s)
+			}
+		})
 	}
 }
 
@@ -64,7 +75,7 @@ func TestSyncRefusals(t *testing.T) {
 		}
 	}
 	g.runGit(dir, "switch", "main")
-	check(ErrInvalidBranchName)
+	check(ErrGitCommand)
 	g.runGit(dir, "switch", "--detach")
 	check(ErrDetachedHead)
 	g.runGit(dir, "switch", "preview")
@@ -79,8 +90,12 @@ func TestSyncRefusals(t *testing.T) {
 	check(ErrOperationInProgress)
 	g.runGit(dir, "merge", "--abort")
 	g.runGit(dir, "remote", "set-url", "origin", bare)
-	g.runGit(bare, "update-ref", "-d", "refs/heads/main")
-	check(ErrRemoteMainMissing)
+	before := g.runGit(dir, "show-ref", "--head")
+	g.runGit(bare, "update-ref", "-d", "refs/heads/preview")
+	check(ErrRemoteBranchMissing)
+	if before != g.runGit(dir, "show-ref", "--head") {
+		t.Fatal("missing counterpart changed local history")
+	}
 }
 
 type syncRunner struct {
@@ -176,8 +191,8 @@ func TestSyncNoAutoStash(t *testing.T) {
 	}
 }
 
-func TestManagedSyncRechecksBeforeEachMerge(t *testing.T) {
-	for _, event := range []string{"fetch", "first merge"} {
+func TestManagedSyncRechecksDestination(t *testing.T) {
+	for _, event := range []string{"fetch", "merge"} {
 		t.Run(event, func(t *testing.T) {
 			t.Parallel()
 			g := newTestGitEnv(t)
@@ -193,15 +208,15 @@ func TestManagedSyncRechecksBeforeEachMerge(t *testing.T) {
 				switch {
 				case event == "fetch" && slices.Contains(spec.Args, "fetch"):
 					g.runGit(dir, "remote", "set-url", "--push", "pfly", "different")
-				case event == "first merge" && spec.Args[0] == "merge":
+				case event == "merge" && spec.Args[0] == "merge":
 					g.runGit(dir, "remote", "add", "origin", dash)
 				}
 				return nil
 			}}
 			r, err := g.client.SyncRepository(t.Context(), dir, dash)
 			want, failed := initial, "pfly/preview"
-			if event == "first merge" {
-				want, failed = working, "pfly/main"
+			if event == "merge" {
+				want, failed = working, ""
 			}
 			if !errors.Is(err, ErrWorkspaceChanged) || r.After != want || r.FailedSource != failed || g.runGit(dir, "rev-parse", "HEAD") != want {
 				t.Fatalf("unexpected sync result: %+v, %v", r, err)

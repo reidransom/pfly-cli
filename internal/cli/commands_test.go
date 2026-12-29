@@ -544,7 +544,7 @@ func TestEndToEnd_DoctorCompliantAndFailureModes(t *testing.T) {
 		}
 		for _, checkName := range []string{
 			doctor.CheckGitRepo,
-			doctor.CheckRemoteMain,
+			doctor.CheckRemoteBranch,
 			doctor.CheckMiseTOML,
 			doctor.CheckMiseInstall,
 			doctor.CheckRequiredTasks,
@@ -1038,7 +1038,7 @@ func TestOnlineSaveGuidance(t *testing.T) {
 	}
 }
 
-func TestDoctorRemoteMainFailures(t *testing.T) {
+func TestDoctorRemoteBranchFailures(t *testing.T) {
 	requireRealGitAndMise(t)
 	env := isolatedToolEnv(t, t.TempDir())
 	repo := createLocalFixtureRepo(t, env, "")
@@ -1054,8 +1054,8 @@ func TestDoctorRemoteMainFailures(t *testing.T) {
 			t.Fatalf("doctor exit=%d stdout=%s stderr=%s", code, stdout, stderr)
 		}
 		check := report.Checks[1]
-		if check.Name != doctor.CheckRemoteMain || check.Passed || !strings.Contains(check.Hint, hint) || report.Checks[2].Name != doctor.CheckMiseTOML {
-			t.Fatalf("expected remote_main failure with %q and independent mise check, got %+v", hint, report.Checks)
+		if check.Name != doctor.CheckRemoteBranch || check.Passed || !strings.Contains(check.Hint, hint) || report.Checks[2].Name != doctor.CheckMiseTOML {
+			t.Fatalf("expected remote_branch failure with %q and independent mise check, got %+v", hint, report.Checks)
 		}
 	}
 	checkFailure("git remote add")
@@ -1072,7 +1072,7 @@ func TestDoctorRemoteMainFailures(t *testing.T) {
 		t.Fatal("unexpected fetch")
 	}
 	app, stdout, _ := newIsolatedApp(env, repo, nil, nil)
-	if code := ExecuteCommand(NewRootCommand(app), app, []string{"doctor"}); code == 0 || !strings.Contains(stdout.String(), "git push -u origin main") {
+	if code := ExecuteCommand(NewRootCommand(app), app, []string{"doctor"}); code == 0 || !strings.Contains(stdout.String(), "git push origin HEAD") {
 		t.Fatalf("missing human handoff remedy: %s", stdout)
 	}
 	runGitOrFail(t, env, repo, "remote", "set-url", "origin", filepath.Join(origin, "missing"))

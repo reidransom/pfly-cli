@@ -44,18 +44,17 @@ run = '''
 set -eu
 echo "$PFLY_BRANCH" >> "$HOSTING/attempts"
 echo 'building password=fixture-secret' >&2
-branch=$(git branch --show-current)
+branch=$PFLY_BRANCH
 case "$branch" in
   main) env=live ;;
   preview) env=preview ;;
   *) exit 1 ;;
 esac
 url="https://$branch.$PROVIDER.test"
-test "$branch" = "$PFLY_BRANCH"
 test "$env" = "$PFLY_ENVIRONMENT"
 test "$env" != live || test "$url" = "$PFLY_TARGET_URL"
 test "$(git rev-parse HEAD)" = "$PFLY_REVISION"
-test "$(git --git-dir="$ORIGIN" rev-parse "$branch")" = "$PFLY_REVISION"
+test "$(git --git-dir="$ORIGIN" rev-parse "refs/heads/$(git branch --show-current)")" = "$PFLY_REVISION"
 path="$HOSTING/$PROVIDER/$branch"
 if test "$branch" = preview && ! test -d "$path"; then
   mkdir "$path"

@@ -428,32 +428,6 @@ func TestHelpers(t *testing.T) {
 		t.Fatalf("clone: %v", err)
 	}
 
-	// DefaultBranch reads refs/remotes/origin/HEAD -> "master".
-	defBranch, err := g.client.DefaultBranch(ctx, workDir)
-	if err != nil || defBranch != "master" {
-		t.Fatalf("DefaultBranch = %q, err=%v; want master", defBranch, err)
-	}
-
-	// Removing origin/HEAD falls back to "main".
-	g.runGit(workDir, "remote", "set-head", "origin", "-d")
-	defBranch, err = g.client.DefaultBranch(ctx, workDir)
-	if err != nil || defBranch != "main" {
-		t.Fatalf("DefaultBranch without origin/HEAD = %q, err=%v; want main", defBranch, err)
-	}
-
-	// IsClean true when clean, false when untracked file exists.
-	clean, err := g.client.IsClean(ctx, workDir)
-	if err != nil || !clean {
-		t.Fatalf("IsClean = %v, err=%v; want true", clean, err)
-	}
-	if err := os.WriteFile(filepath.Join(workDir, "dirty.txt"), []byte("x\n"), 0o644); err != nil {
-		t.Fatalf("write dirty: %v", err)
-	}
-	clean, err = g.client.IsClean(ctx, workDir)
-	if err != nil || clean {
-		t.Fatalf("IsClean = %v, err=%v; want false", clean, err)
-	}
-
 	// RepoRoot from nested subdir.
 	nested := filepath.Join(workDir, "a", "b")
 	if err := os.MkdirAll(nested, 0o755); err != nil {
@@ -477,12 +451,6 @@ func TestHelpers(t *testing.T) {
 	}
 	if _, err := g.client.CurrentBranch(ctx, nonGit); !errors.Is(err, ErrNotGitRepo) {
 		t.Fatalf("CurrentBranch(nonGit) = %v, want ErrNotGitRepo", err)
-	}
-	if _, err := g.client.DefaultBranch(ctx, nonGit); !errors.Is(err, ErrNotGitRepo) {
-		t.Fatalf("DefaultBranch(nonGit) = %v, want ErrNotGitRepo", err)
-	}
-	if _, err := g.client.IsClean(ctx, nonGit); !errors.Is(err, ErrNotGitRepo) {
-		t.Fatalf("IsClean(nonGit) = %v, want ErrNotGitRepo", err)
 	}
 }
 
@@ -510,7 +478,7 @@ func TestRemoteHeadRequiresExactRefAndFullOID(t *testing.T) {
 		strings.Repeat(oid+"\trefs/heads/main\n", 2),
 	} {
 		client := New(Options{Runner: remoteHeadRunner{response: response}})
-		if _, exists, err := client.RemoteHead(t.Context(), ".", "main"); err == nil || exists {
+		if _, exists, err := client.RemoteHeadFor(t.Context(), ".", DefaultRemote, "main"); err == nil || exists {
 			t.Errorf("accepted invalid response %q", response)
 		}
 	}

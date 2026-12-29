@@ -34,13 +34,13 @@ func TestLocalSnapshot(t *testing.T) {
 	bare := g.initBareRepo("example.git", "main", false)
 	dir := g.snapshotDir(bare)
 	s := g.snapshot(dir)
-	if s.Branch != "preview" || s.Origin != NormalizeRepoURL(bare) || s.LocalMain != s.Revision || s.OriginMain != s.Revision ||
-		s.UpstreamExists || s.ComparisonRef != "origin/main" || *s.Ahead != 0 || *s.Behind != 0 || s.RequireWorkingBranch(true) != nil {
+	if s.Branch != "preview" || s.Origin != NormalizeRepoURL(bare) || s.UpstreamExists ||
+		s.ComparisonRef != "" || s.Ahead != nil || s.Behind != nil || s.RequireWorkingBranch(true) != nil {
 		t.Fatalf("unexpected snapshot %+v", s)
 	}
 	g.runGit(dir, "remote", "set-head", "origin", "-d")
 	g.runGit(dir, "tag", "preview")
-	if s := g.snapshot(dir); s.DefaultBranch != "main" || s.Branch != "preview" {
+	if s := g.snapshot(dir); s.Branch != "preview" || s.ComparisonRef != "" {
 		t.Fatalf("ambiguous or missing local refs: %+v", s)
 	}
 	name := "contains spaces\n# branch.head main"
@@ -63,7 +63,7 @@ func TestLocalSnapshot(t *testing.T) {
 	}
 	g.runGit(dir, "commit", "-m", "deleted")
 	g.runGit(dir, "checkout", "--detach")
-	if s := g.snapshot(dir); s.Dirty || s.Branch != "" || !errors.Is(s.RequireWorkingBranch(false), ErrDetachedHead) || *s.Ahead != 2 {
+	if s := g.snapshot(dir); s.Dirty || s.Branch != "" || !errors.Is(s.RequireWorkingBranch(false), ErrDetachedHead) || s.Ahead != nil || s.ComparisonRef != "" {
 		t.Fatalf("detached: %+v", s)
 	}
 	g.runGit(dir, "checkout", "main")
@@ -106,24 +106,20 @@ func TestFetchRemoteHeads(t *testing.T) {
 	g := newTestGitEnv(t)
 	bare := g.initBareRepo("test.git", "main", false)
 	local, other := g.snapshotDir(bare), g.snapshotDir(bare)
-	old := g.snapshot(local)
 	remote := g.commitFile(other, "edit.txt", "remote", "other editor")
 	g.runGit(other, "tag", "unrelated")
 	g.runGit(other, "push", "origin", "preview", "HEAD:refs/heads/extra", "--tags")
 	rev := g.commitFile(local, "local.txt", "local", "local editor")
-	if s := g.snapshot(local); s.UpstreamExists || *s.Ahead != 1 || *s.Behind != 0 {
+	if s := g.snapshot(local); s.UpstreamExists || s.Ahead != nil || s.Behind != nil {
 		t.Fatalf("unexpected network refresh: %+v", s)
 	}
-	heads, err := g.client.Fetch(ctx, local, "preview")
-	if err != nil || heads.Working != remote || heads.Main != old.Revision {
-		t.Fatalf("fresh heads %+v: %v", heads, err)
+	tip, err := g.client.fetchBranch(ctx, local, g.snapshot(local))
+	if err != nil || tip != remote {
+		t.Fatalf("fresh tip %s: %v", tip, err)
 	}
 	if s := g.snapshot(local); !s.UpstreamExists || s.ComparisonRef != "origin/preview" || *s.Ahead != 1 || *s.Behind != 1 ||
 		s.OriginBranch != remote || s.Revision != rev || s.Dirty {
 		t.Fatalf("divergent: %+v", s)
-	}
-	if ok, err := g.client.IsAncestor(ctx, local, heads.Main, rev); err != nil || !ok {
-		t.Fatalf("main ancestor: %v, %v", ok, err)
 	}
 	if ok, err := g.client.IsAncestor(ctx, local, remote, rev); err != nil || ok {
 		t.Fatalf("diverged ancestor: %v, %v", ok, err)
@@ -131,26 +127,17 @@ func TestFetchRemoteHeads(t *testing.T) {
 	if refs := g.runGit(local, "for-each-ref", "refs/tags", "refs/remotes/origin/extra"); refs != "" {
 		t.Fatalf("unrelated refs fetched: %s", refs)
 	}
-	g.runGit(bare, "symbolic-ref", "HEAD", "refs/heads/preview")
-	if _, err := g.client.Fetch(ctx, local, "preview"); !errors.Is(err, ErrDefaultBranchMismatch) {
-		t.Fatalf("remote default: %v", err)
-	}
-	g.runGit(local, "remote", "set-head", "origin", "preview")
-	if err := g.snapshot(local).RequireWorkingBranch(true); err != nil {
-		t.Fatalf("local default: %v", err)
-	}
-	g.runGit(local, "remote", "set-head", "origin", "main")
-	g.runGit(bare, "symbolic-ref", "HEAD", "refs/heads/main")
-	g.runGit(other, "push", "origin", "--delete", "preview")
-	if h, err := g.client.Fetch(ctx, local, "preview"); err != nil || h.Working != "" {
-		t.Fatalf("deleted remote working branch: %+v %v", h, err)
-	}
 	g.runGit(bare, "update-ref", "-d", "refs/heads/main")
-	if _, err := g.client.Fetch(ctx, local, "preview"); !errors.Is(err, ErrRemoteMainMissing) {
-		t.Fatalf("missing remote main: %v", err)
+	g.runGit(bare, "symbolic-ref", "HEAD", "refs/heads/preview")
+	if tip, err := g.client.fetchBranch(ctx, local, g.snapshot(local)); err != nil || tip != remote {
+		t.Fatalf("non-main default: %s %v", tip, err)
+	}
+	g.runGit(bare, "update-ref", "-d", "refs/heads/preview")
+	if _, err := g.client.fetchBranch(ctx, local, g.snapshot(local)); !errors.Is(err, ErrRemoteBranchMissing) {
+		t.Fatalf("deleted remote branch: %v", err)
 	}
 	g.runGit(local, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "missing"))
-	if _, err := g.client.Fetch(ctx, local, "preview"); !errors.Is(err, ErrGitCommand) {
+	if _, err := g.client.fetchBranch(ctx, local, g.snapshot(local)); !errors.Is(err, ErrGitCommand) {
 		t.Fatalf("inaccessible remote: %v", err)
 	}
 }

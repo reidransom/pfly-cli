@@ -69,15 +69,13 @@ func TestSyncRepositoryLookup(t *testing.T) {
 			if mode == "changed assertion" {
 				f.git("commit", "--allow-empty", "-m", "Online main")
 				f.git("push", remote, "HEAD:main")
-				want = append(want, remote+"/main")
 				wantMise = 2
 			}
-			tip := f.git("rev-parse", "HEAD")
 			f.git("switch", "draft")
 			f.git("update-ref", "-d", "refs/remotes/"+remote+"/draft")
 			before, forge := f.git("show-ref"), f.git("for-each-ref", "refs/remotes/origin")
 			app, out, diag := newIsolatedApp(f.env, f.dir, &spyBrowser{}, &spyAuthService{})
-			runner := &syncTools{Runner: &approvalRunner{Runner: app.Runner, f: f, pfly: website}}
+			runner := &syncTools{Runner: &hostingFixture{Runner: app.Runner, shareFixture: f, website: website}}
 			app.Runner = runner
 			code := ExecuteCommand(NewRootCommand(app), app, []string{"sync", "--json"})
 			var result syncReport
@@ -91,7 +89,7 @@ func TestSyncRepositoryLookup(t *testing.T) {
 				}
 				return
 			}
-			if code != 0 || !slices.Equal(result.Integrated, want) || f.git("rev-parse", "HEAD") != tip ||
+			if code != 0 || !slices.Equal(result.Integrated, want) || f.git("rev-parse", "HEAD") != draft ||
 				f.git("rev-parse", remote+"/draft") != draft || len(runner.mise) != wantMise ||
 				remote == "pfly" && forge != f.git("for-each-ref", "refs/remotes/origin") {
 				t.Fatalf("unexpected sync: %s %s %+v", out, diag, runner)
@@ -103,8 +101,7 @@ func TestSyncRepositoryLookup(t *testing.T) {
 func TestSyncWorkspace(t *testing.T) {
 	requireRealGitAndMise(t)
 	for _, scenario := range []string{"unchanged", "updated", "install failure", "symlink",
-		"both", "both/human", "partial", "partial/human",
-		"partial install failure", "partial install failure/human", "partial install failure/verbose"} {
+		"both", "both/human", "conflict", "conflict/human", "install failure/verbose"} {
 		t.Run(scenario, func(t *testing.T) {
 			t.Parallel()
 			mode, format, _ := strings.Cut(scenario, "/")
@@ -149,19 +146,17 @@ func TestSyncWorkspace(t *testing.T) {
 				}
 				git(other, "commit", "-am", "live change")
 				git(other, "push", "origin", "HEAD:main")
-				remote = git(other, "rev-parse", "HEAD")
-				integrated = append(integrated, "origin/main")
 			}
-			partial := strings.HasPrefix(mode, "partial")
-			if partial {
-				git(other, "switch", "main")
+			conflict := mode == "conflict"
+			if conflict {
+				integrated = []string{}
 				for _, cwd := range []string{other, dir} {
 					if err := os.WriteFile(filepath.Join(cwd, "index.html"), []byte(cwd), 0644); err != nil {
 						t.Fatal(err)
 					}
 					git(cwd, "commit", "-am", "conflicting edit")
 				}
-				git(other, "push", "origin", "main")
+				git(other, "push", "origin", "draft")
 			}
 			before := git(dir, "rev-parse", "HEAD")
 			app, out, diag := newIsolatedApp(env, parent, &spyBrowser{}, &spyAuthService{})
@@ -176,20 +171,20 @@ func TestSyncWorkspace(t *testing.T) {
 				}
 				code := ExecuteCommand(NewRootCommand(app), app, args)
 				if mode == "both" {
-					if code != 0 || out.String() != "Updated draft with changes from the online copy of draft and the Live Website.\n" || diag.Len() != 0 {
-						t.Fatalf("two-source sync: %d %s %s", code, out, diag)
+					if code != 0 || out.String() != "Updated draft with changes from the online copy of draft.\n" || diag.Len() != 0 {
+						t.Fatalf("same-branch sync: %d %s %s", code, out, diag)
 					}
 					return
 				}
-				if code != 1 || out.String() != "Updated draft with changes from the online copy of draft.\n" ||
+				if code != 1 || (conflict && out.Len() != 0) ||
 					strings.Contains(diag.String(), "private-token") || strings.Contains(diag.String(), "origin/") ||
 					strings.Count(diag.String(), "DASH_API_TOKEN=[REDACTED]") != wantDetails {
-					t.Fatalf("partial sync: %d %s %s", code, out, diag)
+					t.Fatalf("sync: %d %s %s", code, out, diag)
 				}
-				wants := []string{"Could not apply changes from the Live Website.", `Conflicting file "index.html"`,
+				wants := []string{"Could not apply changes from the online copy of draft.", `Conflicting file "index.html"`,
 					"Error: Your changes conflict with online changes.", "Your saved work is intact. Reconcile the changes with the other editor before syncing again."}
 				if runner.fail {
-					wants = append(wants, "Could not install required tools. Check your connection")
+					wants = []string{"Could not install required tools. Check your connection"}
 				}
 				for _, want := range wants {
 					if strings.Count(diag.String(), want) != 1 {
@@ -205,21 +200,21 @@ func TestSyncWorkspace(t *testing.T) {
 				syncReport
 			}
 			if err := json.Unmarshal(out.Bytes(), &got); err != nil || got.Command != "sync" || got.OK != (code == 0) || got.OK != (got.Error == nil) ||
-				!got.Changed || got.Before != before || got.After != git(dir, "rev-parse", "HEAD") || got.Branch != "draft" ||
+				got.Changed == conflict || got.Before != before || got.After != git(dir, "rev-parse", "HEAD") || got.Branch != "draft" ||
 				!slices.Equal(got.Integrated, integrated) || strings.Contains(out.String()+diag.String(), "private-token") {
 				t.Fatalf("unexpected sync report: %v, %d %s %s", err, code, out, diag)
 			}
-			if mode == "unchanged" || mode == "symlink" {
+			if mode == "unchanged" || mode == "symlink" || conflict {
 				if len(runner.mise) > 0 {
 					t.Fatalf("unexpected preparation %v", runner.mise)
 				}
 			} else if !slices.Equal(runner.mise, []string{dir + " trust " + filepath.Join(dir, "mise.toml"), dir + " install"}) {
 				t.Fatalf("unexpected preparation %v", runner.mise)
 			}
-			if partial {
-				if got.FailedSource != "origin/main" || got.Error == nil || got.Error.Code != gitx.CodeSyncConflict || !got.MergeAborted ||
-					!slices.Equal(got.ConflictingFiles, []string{"index.html"}) || git(dir, "rev-parse", "HEAD^1", "HEAD^2") != before+"\n"+remote {
-					t.Fatalf("missing partial progress: %s", out)
+			if conflict {
+				if got.FailedSource != "origin/draft" || got.Error == nil || got.Error.Code != gitx.CodeSyncConflict || !got.MergeAborted ||
+					!slices.Equal(got.ConflictingFiles, []string{"index.html"}) || got.After != before {
+					t.Fatalf("unsafe conflict recovery: %s", out)
 				}
 			} else if got.After != remote || got.OK != (!runner.fail && mode != "symlink") {
 				t.Fatalf("unexpected result %s", out)

@@ -192,7 +192,7 @@ func TestManagedSnapshotPinsRemote(t *testing.T) {
 	g.runGit(dir, "remote", "rename", "origin", "pfly")
 	g.runGit(dir, "remote", "add", "origin", "forge")
 	s, err := g.client.SnapshotWithContract(ctx, dir, bare)
-	if err != nil || s.Remote != "pfly" || s.ComparisonRef != "pfly/main" {
+	if err != nil || s.Remote != "pfly" || s.ComparisonRef != "" {
 		t.Fatalf("unexpected managed snapshot: %+v, %v", s, err)
 	}
 	for _, remote := range []string{"", "--help", "elsewhere"} {

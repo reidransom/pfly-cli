@@ -127,8 +127,10 @@ func (w *website) parse(stdout, stderr string, exit int, command, wantError stri
 func (w *website) open() string {
 	w.t.Helper()
 	parent := w.t.TempDir()
-	w.run(parent, "", "open", w.origin).check(w.t, result{"branch": "preview", "local_preview_url": w.localURL})
-	return filepath.Join(parent, "website")
+	w.run(parent, "", "open", w.origin).check(w.t, result{"branch": "main", "local_preview_url": w.localURL})
+	dir := filepath.Join(parent, "website")
+	w.git(dir, "switch", "-c", "preview")
+	return dir
 }
 
 func (w *website) reviewPublish(dir string) result {
@@ -162,7 +164,7 @@ func TestPhase2Lifecycle(t *testing.T) {
 	var remote result
 	for _, check := range failed["checks"].([]any) {
 		obj := check.(map[string]any)
-		if obj["name"] == "remote_main" {
+		if obj["name"] == "remote_branch" {
 			remote = obj
 		}
 	}
@@ -177,10 +179,10 @@ func TestPhase2Lifecycle(t *testing.T) {
 	w.state(a, w.base, "")
 	w.write(a, "index.md", "# New title\n")
 	w.run(a, "", "preview").check(t, result{"branch": "preview", "local_preview_url": w.localURL})
-	w.log("previews", "preview\npreview\npreview\n")
+	w.log("previews", "main\nmain\npreview\n")
 	status := w.run(a, "", "status")
 	status.check(t, result{"partial": false, "shared_preview": nil})
-	status.section(t, "git").check(t, result{"dirty": true, "upstream_exists": false, "comparison_ref": "origin/main", "revision": w.base})
+	status.section(t, "git").check(t, result{"dirty": true, "upstream_exists": false, "comparison_ref": nil, "revision": w.base})
 	status.section(t, "live_website").check(t, result{"url": liveURL, "deployed": false})
 	w.log("attempts", "")
 	shared := w.run(a, "", "share")
@@ -212,7 +214,7 @@ func TestPhase2Lifecycle(t *testing.T) {
 	status.section(t, "git").check(t, result{"dirty": false, "revision": second, "branch": "preview"})
 	status.section(t, "shared_preview").check(t, result{"url": previewURL, "deployed": true, "branch": "preview"})
 	status.section(t, "live_website").check(t, result{"url": liveURL, "deployed": true, "branch": "main"})
-	w.state(a, second, second)
+	w.state(a, w.base, second)
 	w.log("directory/main/index.html", "<h1>Another title</h1>\n")
 	w.log("targets", previewURL+"\n")
 	w.log("attempts", "preview\npreview\nmain\n")
@@ -297,7 +299,7 @@ func TestPhase2Conflict(t *testing.T) {
 	w.log("attempts", "preview\n")
 }
 
-func TestPhase2PartialSync(t *testing.T) {
+func TestPhase2SyncIgnoresMain(t *testing.T) {
 	w := newWebsite(t)
 	a, b, c := w.open(), w.open(), w.open()
 	w.write(a, "index.md", "# Shared\n")
@@ -307,10 +309,8 @@ func TestPhase2PartialSync(t *testing.T) {
 	w.git(a, "commit", "-am", "Conflicting change")
 	w.git(a, "push", "origin", "main")
 
-	const recovery = "Your saved work is intact. Reconcile the changes with the other editor before syncing again."
 	out, diag, exit := runPfly(t, w.env, b, "sync")
-	if exit != 1 || out != "Updated preview with changes from the online copy of preview.\n" ||
-		diag != "Could not apply changes from the Live Website.\nConflicting file \"index.md\"\nError: Your changes conflict with online changes.\n"+recovery+"\n" {
+	if exit != 0 || out != "Updated preview with changes from the online copy of preview.\n" || diag != "" {
 		t.Fatalf("sync: exit %d stdout=%q stderr=%q", exit, out, diag)
 	}
 	out, diag, exit = runPfly(t, w.env, b, "status")
@@ -329,10 +329,12 @@ func TestPhase2PartialSync(t *testing.T) {
 
 	// Use the third checkout at the original revision to verify the JSON result.
 	out, diag, exit = runPfly(t, w.env, c, "sync", "--json", "--verbose")
-	w.parse(out, diag, exit, "sync", "sync_conflict").check(t, result{
+	w.parse(out, diag, exit, "sync", "").check(t, result{
 		"before": w.base, "after": rev, "changed": true, "integrated": []any{"origin/preview"},
-		"failed_source": "origin/main", "conflicting_files": []any{"index.md"}, "merge_aborted": true, "recovery": recovery,
 	})
+	if w.git(c, "rev-parse", "origin/main") != w.base || w.git(c, "show", "HEAD:index.md") != "# Shared" {
+		t.Fatal("sync brought in unrelated main history")
+	}
 	if strings.Count(diag, "[verbose] Sync revision: "+w.base+" -> "+rev) != 1 {
 		t.Fatalf("missing retained revision in verbose sync: %q", diag)
 	}
@@ -475,7 +477,7 @@ exec sleep 20
 	w.interrupt(dir, "git_command_failed", "sync").check(t, result{"changed": false})
 	w.git(dir, "config", "--unset", "remote.origin.uploadpack")
 	w.state(dir, w.base, "")
-	w.run(dir, "", "sync").check(t, result{"changed": false})
+	w.run(dir, "remote_branch_missing", "sync").check(t, result{"changed": false})
 
 	w.write(dir, "index.md", "# Keep this revision\n")
 	w.write(w.origin, "hooks/post-receive", interruptHook)

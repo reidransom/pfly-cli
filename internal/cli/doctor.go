@@ -29,7 +29,7 @@ func newDoctorCommand(app *App) *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "doctor",
-		Short: "Verify main on the website remote and check the mise.toml tasks",
+		Short: "Check the current branch on the website remote and verify mise.toml tasks",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
