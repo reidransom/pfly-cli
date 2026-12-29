@@ -210,6 +210,7 @@ func NewRootCommand(app *App) *cobra.Command {
 	cmd.AddCommand(
 		newLoginCommand(app),
 		newLogoutCommand(app),
+		newInitCommand(app),
 		newOpenCommand(app),
 		newPreviewCommand(app),
 		newStatusCommand(app),
