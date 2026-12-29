@@ -14,7 +14,6 @@ type loginJSONOutput struct {
 	Origin   string `json:"origin"`
 	Name     string `json:"name,omitempty"`
 	Email    string `json:"email,omitempty"`
-	Scope    string `json:"scope"`
 	Headless bool   `json:"headless"`
 }
 
@@ -75,7 +74,6 @@ func newLoginCommand(app *App) *cobra.Command {
 					Origin:   res.Origin,
 					Name:     res.Name,
 					Email:    res.Email,
-					Scope:    res.Scope,
 					Headless: res.Headless,
 				})
 			}
@@ -87,12 +85,6 @@ func newLoginCommand(app *App) *cobra.Command {
 			app.Printer.Linef("Signed in to %s.", res.Origin)
 			if identity := formatAccountIdentity(res.Name, res.Email); identity != "" {
 				app.Printer.Linef("Account: %s", identity)
-			}
-			switch res.Scope {
-			case auth.ScopePublish:
-				app.Printer.Line("Access: Shared Preview and Live Website")
-			case auth.ScopePreview:
-				app.Printer.Line("Access: Shared Preview (Live Website protected)")
 			}
 			return nil
 		},

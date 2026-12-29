@@ -2,7 +2,6 @@ package auth
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -55,9 +54,7 @@ type LoginResult struct {
 	Origin              string
 	Name                string
 	Email               string
-	Scope               string
 	Headless            bool
-	WhoamiSupported     bool
 	GitAuthorConfigured bool
 	GitUserName         string
 	GitUserEmail        string
@@ -175,7 +172,7 @@ func ShouldDisableBrowser(goos string, env []string, headlessFlag, noBrowserFlag
 }
 
 // Login bootstraps required tools and the r2ware credential helper, authenticates with origin,
-// fetches identity and session scope, configures global Git authorship safely, and persists
+// fetches the account identity, configures global Git authorship safely, and persists
 // non-secret account metadata to auth.json.
 func (m *Manager) Login(ctx context.Context, opts LoginOptions) (LoginResult, error) {
 	origin, err := NormalizeOrigin(opts.Origin)
@@ -216,7 +213,10 @@ func (m *Manager) Login(ctx context.Context, opts LoginOptions) (LoginResult, er
 		return LoginResult{}, err
 	}
 
-	whoami, whoamiOK := m.queryWhoami(ctx, helperPath, origin, effEnv)
+	whoami, err := m.identity(ctx, helperPath, origin, effEnv, false)
+	if err != nil {
+		return LoginResult{}, err
+	}
 
 	existingName, err := m.readGlobalGitConfig(ctx, gitPath, "user.name", effEnv)
 	if err != nil {
@@ -256,31 +256,22 @@ func (m *Manager) Login(ctx context.Context, opts LoginOptions) (LoginResult, er
 		m.verbosef("preserving existing global git user.email")
 	}
 
-	accountName := firstNonEmpty(flagName, whoami.Name, finalGitName)
-	accountEmail := firstNonEmpty(flagEmail, whoami.Email, finalGitEmail)
-	scope := ScopeUnknown
-	if whoamiOK {
-		scope = normalizeScope(whoami.Scope)
-	}
-
+	// Git authorship overrides never change the signed-in account.
 	acct := Account{
-		Name:      accountName,
-		Email:     accountEmail,
-		Scope:     scope,
+		Name:      whoami.Name,
+		Email:     whoami.Email,
 		UpdatedAt: m.now().UTC().Truncate(time.Second),
 	}
 	if err := m.store.Upsert(origin, acct); err != nil {
 		return LoginResult{}, fmt.Errorf("save account metadata: %w", err)
 	}
-	m.verbosef("saved non-secret account metadata for %s (scope=%s) to %s", origin, scope, m.store.Path)
+	m.verbosef("saved non-secret account metadata for %s to %s", origin, m.store.Path)
 
 	return LoginResult{
 		Origin:              origin,
-		Name:                accountName,
-		Email:               accountEmail,
-		Scope:               scope,
+		Name:                acct.Name,
+		Email:               acct.Email,
 		Headless:            noBrowser,
-		WhoamiSupported:     whoamiOK,
 		GitAuthorConfigured: gitConfigured,
 		GitUserName:         finalGitName,
 		GitUserEmail:        finalGitEmail,
@@ -409,39 +400,6 @@ func (w *signInNotice) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-type whoamiPayload struct {
-	Origin string `json:"origin"`
-	Name   string `json:"name"`
-	Email  string `json:"email"`
-	Scope  string `json:"scope"`
-}
-
-func (m *Manager) queryWhoami(ctx context.Context, helperPath, origin string, effEnv []string) (whoamiPayload, bool) {
-	res, err := m.runner.Run(ctx, execx.Spec{
-		Name:         helperPath,
-		Args:         []string{"whoami", "--json", origin},
-		Env:          effEnv,
-		CaptureLimit: 64 << 10,
-	})
-	if err != nil || res.ExitCode != 0 || res.StdoutTruncated {
-		m.verbosef("%s whoami failed, using local identity", credentialHelperBinary)
-		return whoamiPayload{}, false
-	}
-
-	var payload whoamiPayload
-	if err := json.Unmarshal([]byte(res.Stdout), &payload); err != nil || payload.Origin != origin {
-		m.verbosef("%s whoami returned an invalid identity, using local identity", credentialHelperBinary)
-		return whoamiPayload{}, false
-	}
-
-	payload.Name = strings.TrimSpace(payload.Name)
-	payload.Email = strings.TrimSpace(payload.Email)
-	payload.Scope = normalizeScope(payload.Scope)
-
-	m.verbosef("retrieved account identity via whoami (scope=%s)", payload.Scope)
-	return payload, true
-}
-
 func (m *Manager) readGlobalGitConfig(ctx context.Context, gitPath, key string, effEnv []string) (string, error) {
 	res, err := m.runner.Run(ctx, execx.Spec{
 		Name: gitPath,
@@ -513,13 +471,4 @@ func resolveGitAuthorField(flagVal, existingVal, whoamiVal string) (string, bool
 		return whoamiVal, true
 	}
 	return "", false
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, v := range values {
-		if strings.TrimSpace(v) != "" {
-			return strings.TrimSpace(v)
-		}
-	}
-	return ""
 }

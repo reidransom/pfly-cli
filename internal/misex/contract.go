@@ -134,7 +134,7 @@ func readRootConfig(root string) (table, Contract, error) {
 	if found {
 		repo, literal := value.(string)
 		origin, site, exact := strings.Cut(repo, "/git/")
-		if !literal || !exact || !auth.ValidTaskOrigin(origin) || !auth.ValidRepositoryPath("/git/"+site) {
+		if !literal || !exact || !auth.ValidDashOrigin(origin) || !auth.ValidRepositoryPath("/git/"+site) {
 			return nil, Contract{}, invalidContract("Set PFLY_REPOSITORY to the literal canonical HTTPS repository URL in [env].")
 		}
 		contract.Managed, contract.Repository = true, repo

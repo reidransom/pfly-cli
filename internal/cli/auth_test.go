@@ -45,7 +45,7 @@ func (f *cliFakeRunner) Run(_ context.Context, spec execx.Spec) (execx.Result, e
 func TestLoginAndLogoutCLIFlagsAndEndToEnd(t *testing.T) {
 	const privateDiagnostic = "cli-private-diagnostic"
 
-	newTestApp := func(t *testing.T, scope string, withWhoami bool) (*App, *bytes.Buffer, *bytes.Buffer, string, *int) {
+	newTestApp := func(t *testing.T) (*App, *bytes.Buffer, *bytes.Buffer, string, *int) {
 		t.Helper()
 		tmp := t.TempDir()
 		stateDir := filepath.Join(tmp, "xdg-state")
@@ -108,11 +108,8 @@ func TestLoginAndLogoutCLIFlagsAndEndToEnd(t *testing.T) {
 					return execx.Result{Stdout: `{"signed_in":true}` + "\n", Stderr: msg}, nil
 
 				case spec.Name == helperPath && len(spec.Args) == 3 && spec.Args[0] == "whoami" && spec.Args[1] == "--json":
-					if !withWhoami {
-						return execx.Result{Stderr: "unknown command: whoami\n", ExitCode: 2}, errors.New("exit status 2")
-					}
 					return execx.Result{
-						Stdout: fmt.Sprintf(`{"origin":%q,"name":"Reid Ransom","email":"reid@example.com","scope":%q}`+"\n", spec.Args[2], scope),
+						Stdout: fmt.Sprintf(`{"origin":%q,"name":"Reid Ransom","email":"reid@example.com"}`+"\n", spec.Args[2]),
 					}, nil
 
 				case spec.Name == helperPath && len(spec.Args) == 2 && spec.Args[0] == "sign-out":
@@ -145,7 +142,7 @@ func TestLoginAndLogoutCLIFlagsAndEndToEnd(t *testing.T) {
 	}
 
 	t.Run("login human mode prints PRD terminology and surfaces stderr prompt without leaking helper diagnostics", func(t *testing.T) {
-		app, stdout, stderr, authFile, _ := newTestApp(t, auth.ScopePreview, true)
+		app, stdout, stderr, authFile, _ := newTestApp(t)
 		root := NewRootCommand(app)
 
 		code := ExecuteCommand(root, app, []string{"login"})
@@ -161,8 +158,8 @@ func TestLoginAndLogoutCLIFlagsAndEndToEnd(t *testing.T) {
 		if !strings.Contains(stdout.String(), "Reid Ransom <reid@example.com>") {
 			t.Errorf("stdout missing account identity: %q", stdout.String())
 		}
-		if !strings.Contains(stdout.String(), "Shared Preview") {
-			t.Errorf("stdout missing PRD scope phrasing: %q", stdout.String())
+		if strings.Contains(stdout.String(), "Access:") {
+			t.Errorf("login inferred publishing permissions: %q", stdout.String())
 		}
 		if !strings.Contains(stderr.String(), "PLAY-2326") {
 			t.Errorf("stderr missing approval code: %q", stderr.String())
@@ -184,7 +181,7 @@ func TestLoginAndLogoutCLIFlagsAndEndToEnd(t *testing.T) {
 	})
 
 	t.Run("login --json -v --headless emits valid single JSON object and keeps diagnostics on stderr", func(t *testing.T) {
-		app, stdout, stderr, authFile, _ := newTestApp(t, auth.ScopePublish, true)
+		app, stdout, stderr, authFile, _ := newTestApp(t)
 		root := NewRootCommand(app)
 
 		code := ExecuteCommand(root, app, []string{
@@ -210,10 +207,10 @@ func TestLoginAndLogoutCLIFlagsAndEndToEnd(t *testing.T) {
 		if payload["origin"] != "https://r2ware.dev" {
 			t.Errorf("origin = %v", payload["origin"])
 		}
-		if payload["name"] != "Site Owner" || payload["email"] != "owner@example.com" {
+		if payload["name"] != "Reid Ransom" || payload["email"] != "reid@example.com" {
 			t.Errorf("identity = (%v, %v)", payload["name"], payload["email"])
 		}
-		if payload["scope"] != "publish" || payload["headless"] != true {
+		if _, scoped := payload["scope"]; scoped || payload["headless"] != true {
 			t.Errorf("scope/headless = (%v, %v)", payload["scope"], payload["headless"])
 		}
 		if !strings.Contains(stderr.String(), "https://r2ware.dev/auth/git/approve#PLAY-2326") {
@@ -239,7 +236,7 @@ func TestLoginAndLogoutCLIFlagsAndEndToEnd(t *testing.T) {
 	})
 
 	t.Run("logout invokes sign-out clears auth.json and succeeds idempotently twice", func(t *testing.T) {
-		app, stdout, stderr, authFile, signOutCount := newTestApp(t, auth.ScopePreview, true)
+		app, stdout, stderr, authFile, signOutCount := newTestApp(t)
 
 		// First login to populate auth.json.
 		if code := ExecuteCommand(NewRootCommand(app), app, []string{"login"}); code != 0 {
@@ -288,7 +285,7 @@ func TestLoginAndLogoutCLIFlagsAndEndToEnd(t *testing.T) {
 	})
 
 	t.Run("invalid origin returns invalid_origin JSON error envelope", func(t *testing.T) {
-		app, stdout, stderr, _, _ := newTestApp(t, auth.ScopePreview, true)
+		app, stdout, stderr, _, _ := newTestApp(t)
 		code := ExecuteCommand(NewRootCommand(app), app, []string{"login", "--origin", "http://r2ware.dev", "--json"})
 		if code != 1 {
 			t.Fatalf("exit code = %d, want 1", code)

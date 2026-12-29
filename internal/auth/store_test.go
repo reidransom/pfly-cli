@@ -83,7 +83,7 @@ func TestStoreRoundTripPermissionsAndAtomicWrite(t *testing.T) {
 	}
 	store := NewStore(storePath)
 
-	// Missing file initializes cleanly to version 1 with empty accounts map.
+	// A missing file initializes with an empty accounts map.
 	initial, err := store.Load()
 	if err != nil {
 		t.Fatalf("Load missing file error: %v", err)
@@ -99,7 +99,6 @@ func TestStoreRoundTripPermissionsAndAtomicWrite(t *testing.T) {
 	if err := store.Upsert("HTTPS://R2Ware.Dev/git/expfly.git", Account{
 		Name:      "Reid Ransom",
 		Email:     "reid@example.com",
-		Scope:     ScopePreview,
 		UpdatedAt: ts,
 	}); err != nil {
 		t.Fatalf("Upsert error: %v", err)
@@ -152,7 +151,7 @@ func TestStoreRoundTripPermissionsAndAtomicWrite(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected account for https://r2ware.dev in %+v", loaded.Accounts)
 	}
-	if acct.Name != "Reid Ransom" || acct.Email != "reid@example.com" || acct.Scope != ScopePreview {
+	if acct.Name != "Reid Ransom" || acct.Email != "reid@example.com" {
 		t.Errorf("unexpected account: %+v", acct)
 	}
 	wantUTC := ts.UTC().Truncate(time.Second)
@@ -164,7 +163,6 @@ func TestStoreRoundTripPermissionsAndAtomicWrite(t *testing.T) {
 	if err := store.Upsert("http://127.0.0.1:3000", Account{
 		Name:      "Local Tester",
 		Email:     "local@example.com",
-		Scope:     ScopePublish,
 		UpdatedAt: wantUTC,
 	}); err != nil {
 		t.Fatalf("second Upsert error: %v", err)
@@ -183,7 +181,7 @@ func TestStoreRoundTripPermissionsAndAtomicWrite(t *testing.T) {
 
 	// Second origin remains intact.
 	other, exists, err := store.Get("http://127.0.0.1:3000")
-	if err != nil || !exists || other.Scope != ScopePublish {
+	if err != nil || !exists || other.Email != "local@example.com" {
 		t.Fatalf("expected other origin preserved, got (%+v, %v, %v)", other, exists, err)
 	}
 }

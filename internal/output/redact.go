@@ -19,8 +19,8 @@ var (
 	rePasswordJSON     = regexp.MustCompile(`(?i)("password"\s*:\s*")([^"]*)(")`)
 	reR2Token          = regexp.MustCompile(`\br2[grda]_[A-Za-z0-9._-]+`)
 	reDashGitToken     = regexp.MustCompile(`\bgit(?:at|r|d|k)_[A-Za-z0-9._-]+`)
-	reTaskBearer       = regexp.MustCompile(`\btask_[A-Za-z0-9_-]{32,}`)
-	reTaskValue        = regexp.MustCompile(`(?i)\b((?:PFLY_API_TOKEN|PFLY_GRANT_ID|TAKEOFF_API_TOKEN|R2WARE_PUBLISH_INTENT|X-R2ware-Publish-Intent|grant_id|intent_id|task_token|access_token|refresh_token|token)["']?\s*[:=]\s*["']?)([^\s,"';&}]+)`)
+	reTaskBearer       = regexp.MustCompile(`(?:host|task)_[A-Za-z0-9_-]{32,}`)
+	reTaskValue        = regexp.MustCompile(`(?i)\b((?:PFLY_API_TOKEN|PFLY_GRANT_ID|TAKEOFF_API_TOKEN|R2WARE_PUBLISH_INTENT|X-R2ware-Publish-Intent|grant_id|intent_id|task_token|hosting_token|access_token|refresh_token|token)["']?\s*[:=]\s*["']?)([^\s,"';&}]+)`)
 	reDashTokenDoubleQ = regexp.MustCompile(`(?m)\b(DASH_API_TOKEN\s*=\s*")([^"\r\n]*)(")`)
 	reDashTokenSingleQ = regexp.MustCompile(`(?m)\b(DASH_API_TOKEN\s*=\s*')([^'\r\n]*)(')`)
 	reDashTokenBare    = regexp.MustCompile(`(?m)\b(DASH_API_TOKEN\s*=\s*)([^\s"'\r\n]+)`)
@@ -78,7 +78,7 @@ func redactAny(v any) any {
 		out := make(map[string]any, len(val))
 		for k, item := range val {
 			switch strings.ToLower(k) {
-			case "token", "api_token", "grant_id", "intent_id", "access_token", "refresh_token":
+			case "token", "api_token", "grant_id", "intent_id", "hosting_token", "access_token", "refresh_token":
 				out[k] = RedactedPlaceholder
 			default:
 				out[k] = redactAny(item)

@@ -197,7 +197,6 @@ func TestLoginBrowserAndHeadlessFlowsAndSecretRedaction(t *testing.T) {
 		helperSecret string
 		wantOrigin   string
 		wantHeadless bool
-		wantScope    string
 	}{
 		{
 			name:         "browser mode on desktop linux omits R2WARE_GIT_NO_BROWSER",
@@ -207,7 +206,6 @@ func TestLoginBrowserAndHeadlessFlowsAndSecretRedaction(t *testing.T) {
 			helperSecret: r2TokenSecret,
 			wantOrigin:   "https://r2ware.dev",
 			wantHeadless: false,
-			wantScope:    ScopePreview,
 		},
 		{
 			name:         "headless flag sets R2WARE_GIT_NO_BROWSER=1 and suppresses opaque diagnostics",
@@ -217,7 +215,6 @@ func TestLoginBrowserAndHeadlessFlowsAndSecretRedaction(t *testing.T) {
 			helperSecret: opaqueSecret,
 			wantOrigin:   "https://r2ware.dev",
 			wantHeadless: true,
-			wantScope:    ScopePublish,
 		},
 		{
 			name:         "no-browser flag sets R2WARE_GIT_NO_BROWSER=1",
@@ -227,7 +224,6 @@ func TestLoginBrowserAndHeadlessFlowsAndSecretRedaction(t *testing.T) {
 			helperSecret: r2TokenSecret,
 			wantOrigin:   "http://127.0.0.1:3000",
 			wantHeadless: true,
-			wantScope:    ScopePreview,
 		},
 		{
 			name:         "headless linux without display sets R2WARE_GIT_NO_BROWSER=1 automatically",
@@ -237,7 +233,6 @@ func TestLoginBrowserAndHeadlessFlowsAndSecretRedaction(t *testing.T) {
 			helperSecret: r2TokenSecret,
 			wantOrigin:   "https://r2ware.dev",
 			wantHeadless: true,
-			wantScope:    ScopePreview,
 		},
 	}
 
@@ -268,7 +263,7 @@ func TestLoginBrowserAndHeadlessFlowsAndSecretRedaction(t *testing.T) {
 
 				case call.Name == helperPath && slices.Equal(call.Args, []string{"whoami", "--json", tc.wantOrigin}):
 					return execx.Result{
-						Stdout: fmt.Sprintf(`{"origin":%q,"name":"Reid Ransom","email":"reid@example.com","scope":%q}`+"\n", tc.wantOrigin, tc.wantScope),
+						Stdout: fmt.Sprintf(`{"origin":%q,"name":"Reid Ransom","email":"reid@example.com"}`+"\n", tc.wantOrigin),
 					}, nil
 
 				case call.Name == gitPath && len(call.Args) == 4 && call.Args[0] == "config" && call.Args[1] == "--global" && call.Args[2] == "--get":
@@ -337,11 +332,11 @@ func TestLoginBrowserAndHeadlessFlowsAndSecretRedaction(t *testing.T) {
 				}
 			}
 
-			if res.Origin != tc.wantOrigin || res.Scope != tc.wantScope || res.Headless != tc.wantHeadless {
+			if res.Origin != tc.wantOrigin || res.Headless != tc.wantHeadless {
 				t.Errorf("unexpected LoginResult: %+v", res)
 			}
-			if !res.WhoamiSupported || !res.GitAuthorConfigured {
-				t.Errorf("expected WhoamiSupported and GitAuthorConfigured true: %+v", res)
+			if !res.GitAuthorConfigured {
+				t.Errorf("expected GitAuthorConfigured true: %+v", res)
 			}
 			if gitCfg["user.name"] != "Reid Ransom" || gitCfg["user.email"] != "reid@example.com" {
 				t.Errorf("git global authorship = %+v", gitCfg)
@@ -377,7 +372,6 @@ func TestLoginGitAuthorshipPrecedenceAndNoSilentOverwrite(t *testing.T) {
 		existingEmail  string
 		whoamiName     string
 		whoamiEmail    string
-		whoamiScope    string
 		optsName       string
 		optsEmail      string
 		wantGitName    string
@@ -390,7 +384,6 @@ func TestLoginGitAuthorshipPrecedenceAndNoSilentOverwrite(t *testing.T) {
 			name:           "populates unset git authorship from whoami",
 			whoamiName:     "Reid Ransom",
 			whoamiEmail:    "reid@example.com",
-			whoamiScope:    "preview",
 			wantGitName:    "Reid Ransom",
 			wantGitEmail:   "reid@example.com",
 			wantStoreName:  "Reid Ransom",
@@ -403,7 +396,6 @@ func TestLoginGitAuthorshipPrecedenceAndNoSilentOverwrite(t *testing.T) {
 			existingEmail:  "custom@example.com",
 			whoamiName:     "Dash Name",
 			whoamiEmail:    "dash@example.com",
-			whoamiScope:    "publish",
 			wantGitName:    "Custom Author",
 			wantGitEmail:   "custom@example.com",
 			wantStoreName:  "Dash Name",
@@ -416,7 +408,6 @@ func TestLoginGitAuthorshipPrecedenceAndNoSilentOverwrite(t *testing.T) {
 			existingEmail:  "",
 			whoamiName:     "Dash Name",
 			whoamiEmail:    "dash@example.com",
-			whoamiScope:    "preview",
 			wantGitName:    "Custom Author",
 			wantGitEmail:   "dash@example.com",
 			wantStoreName:  "Dash Name",
@@ -429,13 +420,12 @@ func TestLoginGitAuthorshipPrecedenceAndNoSilentOverwrite(t *testing.T) {
 			existingEmail:  "old@example.com",
 			whoamiName:     "Dash Name",
 			whoamiEmail:    "dash@example.com",
-			whoamiScope:    "publish",
 			optsName:       "Explicit Name",
 			optsEmail:      "explicit@example.com",
 			wantGitName:    "Explicit Name",
 			wantGitEmail:   "explicit@example.com",
-			wantStoreName:  "Explicit Name",
-			wantStoreEmail: "explicit@example.com",
+			wantStoreName:  "Dash Name",
+			wantStoreEmail: "dash@example.com",
 			wantConfigured: true,
 		},
 	}
@@ -462,7 +452,7 @@ func TestLoginGitAuthorshipPrecedenceAndNoSilentOverwrite(t *testing.T) {
 					return execx.Result{Stdout: signedInResponse}, nil
 				case call.Name == helperPath && len(call.Args) == 3 && call.Args[0] == "whoami":
 					return execx.Result{
-						Stdout: fmt.Sprintf(`{"origin":"https://r2ware.dev","name":%q,"email":%q,"scope":%q}`, tc.whoamiName, tc.whoamiEmail, tc.whoamiScope),
+						Stdout: fmt.Sprintf(`{"origin":"https://r2ware.dev","name":%q,"email":%q}`, tc.whoamiName, tc.whoamiEmail),
 					}, nil
 				case call.Name == gitPath && len(call.Args) == 4 && call.Args[2] == "--get":
 					val, ok := gitCfg[call.Args[3]]
@@ -515,149 +505,39 @@ func TestLoginGitAuthorshipPrecedenceAndNoSilentOverwrite(t *testing.T) {
 			if err != nil || !ok {
 				t.Fatalf("store.Get() = (%+v, %v, %v)", acct, ok, err)
 			}
-			if acct.Name != tc.wantStoreName || acct.Email != tc.wantStoreEmail || acct.Scope != tc.whoamiScope {
-				t.Errorf("stored account = %+v, want name=%q email=%q scope=%q", acct, tc.wantStoreName, tc.wantStoreEmail, tc.whoamiScope)
+			if acct.Name != tc.wantStoreName || acct.Email != tc.wantStoreEmail {
+				t.Errorf("stored account = %+v, want name=%q email=%q", acct, tc.wantStoreName, tc.wantStoreEmail)
 			}
 		})
 	}
 }
 
-func TestLoginGracefulFallbackWhenWhoamiUnsupported(t *testing.T) {
-	tests := []struct {
-		name         string
-		whoamiRes    execx.Result
-		whoamiErr    error
-		existingName string
-		existingMail string
-		flagName     string
-		flagEmail    string
-		wantName     string
-		wantEmail    string
-		wantGitName  string
-		wantGitEmail string
-	}{
-		{
-			name:         "unknown subcommand error falls back to existing git config",
-			whoamiRes:    execx.Result{Stderr: "unknown command: whoami private-diagnostic\n", ExitCode: 2},
-			whoamiErr:    errors.New("private-diagnostic"),
-			existingName: "Existing User",
-			existingMail: "existing@example.com",
-			wantName:     "Existing User",
-			wantEmail:    "existing@example.com",
-			wantGitName:  "Existing User",
-			wantGitEmail: "existing@example.com",
-		},
-		{
-			name:         "empty stdout exit 0 falls back to explicit flags and writes git config",
-			whoamiRes:    execx.Result{Stdout: "", ExitCode: 0},
-			whoamiErr:    nil,
-			flagName:     "Flag User",
-			flagEmail:    "flag@example.com",
-			wantName:     "Flag User",
-			wantEmail:    "flag@example.com",
-			wantGitName:  "Flag User",
-			wantGitEmail: "flag@example.com",
-		},
-		{
-			name:      "non-JSON usage text falls back cleanly with empty identity",
-			whoamiRes: execx.Result{Stdout: "private-diagnostic\n"},
-		},
-		{
-			name:      "identity for a different origin is ignored",
-			whoamiRes: execx.Result{Stdout: `{"origin":"https://other.example","name":"private-diagnostic","scope":"publish"}`},
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			tmp := t.TempDir()
-			storePath := filepath.Join(tmp, "auth.json")
-			helperPath := "/bin/git-credential-r2ware"
-			gitPath := "/usr/bin/git"
-
-			gitCfg := map[string]string{}
-			if tc.existingName != "" {
-				gitCfg["user.name"] = tc.existingName
-			}
-			if tc.existingMail != "" {
-				gitCfg["user.email"] = tc.existingMail
-			}
-
-			runner := newFakeRunner(nil, func(_ execx.Spec, call recordedCall) (execx.Result, error) {
-				switch {
-				case call.Name == helperPath && slices.Equal(call.Args, []string{"sign-in", "--json", DefaultOrigin}):
-					return execx.Result{Stdout: signedInResponse}, nil
-				case call.Name == helperPath && len(call.Args) == 3 && call.Args[0] == "whoami":
-					return tc.whoamiRes, tc.whoamiErr
-				case call.Name == gitPath && len(call.Args) == 4 && call.Args[2] == "--get":
-					val, ok := gitCfg[call.Args[3]]
-					if !ok {
-						return execx.Result{ExitCode: 1}, errors.New("exit status 1")
-					}
-					return execx.Result{Stdout: val + "\n"}, nil
-				case call.Name == gitPath && len(call.Args) == 4 && call.Args[0] == "config" && call.Args[1] == "--global":
-					gitCfg[call.Args[2]] = call.Args[3]
-					return execx.Result{}, nil
-				default:
-					return execx.Result{ExitCode: 1}, fmt.Errorf("unexpected call: %s %v", call.Name, call.Args)
-				}
-			})
-
-			var stderr bytes.Buffer
-			printer := output.New(output.Options{
-				Stdout:  io.Discard,
-				Stderr:  &stderr,
-				Verbose: true,
-			})
-
-			mgr := New(Options{
-				Runner:  runner,
-				Printer: printer,
-				Bootstrapper: &fakeBootstrapper{
-					baseTools:     bootstrap.BaseTools{GitPath: gitPath},
-					authHelperRes: bootstrap.AuthHelperResult{Origin: DefaultOrigin, HelperPath: helperPath},
-					effectiveEnv:  []string{"DISPLAY=:0"},
-				},
-				Store: NewStore(storePath),
-				GOOS:  "linux",
-			})
-
-			res, err := mgr.Login(context.Background(), LoginOptions{
-				Name:  tc.flagName,
-				Email: tc.flagEmail,
-			})
-			if err != nil {
-				t.Fatalf("Login() error: %v", err)
-			}
-
-			if res.WhoamiSupported {
-				t.Errorf("expected WhoamiSupported = false")
-			}
-			if res.Scope != ScopeUnknown {
-				t.Errorf("Scope = %q, want %q", res.Scope, ScopeUnknown)
-			}
-			if res.Name != tc.wantName || res.Email != tc.wantEmail {
-				t.Errorf("identity = (%q, %q), want (%q, %q)", res.Name, res.Email, tc.wantName, tc.wantEmail)
-			}
-			if gitCfg["user.name"] != tc.wantGitName || gitCfg["user.email"] != tc.wantGitEmail {
-				t.Errorf("git config = (%q, %q), want (%q, %q)", gitCfg["user.name"], gitCfg["user.email"], tc.wantGitName, tc.wantGitEmail)
-			}
-			if !strings.Contains(stderr.String(), "[verbose]") || !strings.Contains(stderr.String(), "whoami") {
-				t.Errorf("expected verbose diagnostic about whoami fallback, got %q", stderr.String())
-			}
-
-			if strings.Contains(stderr.String(), "private-diagnostic") {
-				t.Fatal("whoami leaked helper diagnostic")
-			}
-
-			acct, ok, err := NewStore(storePath).Get(DefaultOrigin)
-			if err != nil || !ok {
-				t.Fatalf("expected account saved in auth.json, got (%+v, %v, %v)", acct, ok, err)
-			}
-			if acct.Scope != ScopeUnknown {
-				t.Errorf("stored scope = %q, want %q", acct.Scope, ScopeUnknown)
+func TestLoginRequiresCurrentIdentity(t *testing.T) {
+	for _, raw := range []string{
+		"", "private-diagnostic",
+		`{"origin":"https://other.example","name":"Alice","email":"a@b"}`,
+		`{"origin":"https://r2ware.dev","name":"Alice","email":"a@b","scope":"preview"}`,
+		`{"origin":"https://r2ware.dev","name":"gitat_private","email":"a@b"}`,
+	} {
+		runner := newFakeRunner(nil, func(_ execx.Spec, call recordedCall) (execx.Result, error) {
+			switch call.Args[0] {
+			case "sign-in":
+				return execx.Result{Stdout: signedInResponse}, nil
+			case "whoami":
+				return execx.Result{Stdout: raw}, nil
+			default:
+				t.Fatal("Git configuration touched before verifying identity")
+				return execx.Result{}, nil
 			}
 		})
+		store := NewStore(filepath.Join(t.TempDir(), "auth.json"))
+		m := New(Options{Runner: runner, Store: store, Bootstrapper: &fakeBootstrapper{}})
+		if _, err := m.Login(t.Context(), LoginOptions{Name: "Fallback"}); err != ErrSignedOut {
+			t.Fatalf("unexpected login result: %v", err)
+		}
+		if _, ok, err := store.Get(DefaultOrigin); ok || err != nil {
+			t.Fatal("saved invalid account")
+		}
 	}
 }
 
@@ -747,7 +627,6 @@ func TestLogoutSignOutAndIdempotency(t *testing.T) {
 	if err := store.Upsert("https://r2ware.dev", Account{
 		Name:      "Reid",
 		Email:     "reid@example.com",
-		Scope:     ScopePreview,
 		UpdatedAt: time.Now().UTC(),
 	}); err != nil {
 		t.Fatalf("seed auth.json: %v", err)
@@ -755,7 +634,6 @@ func TestLogoutSignOutAndIdempotency(t *testing.T) {
 	if err := store.Upsert("http://127.0.0.1:3000", Account{
 		Name:      "Local",
 		Email:     "local@example.com",
-		Scope:     ScopePublish,
 		UpdatedAt: time.Now().UTC(),
 	}); err != nil {
 		t.Fatalf("seed second origin: %v", err)
@@ -818,7 +696,7 @@ func TestLogoutSignOutAndIdempotency(t *testing.T) {
 func TestLogoutSucceedsWhenHelperMissing(t *testing.T) {
 	tmp := t.TempDir()
 	store := NewStore(filepath.Join(tmp, "auth.json"))
-	if err := store.Upsert(DefaultOrigin, Account{Name: "Reid", Scope: ScopePreview, UpdatedAt: time.Now().UTC()}); err != nil {
+	if err := store.Upsert(DefaultOrigin, Account{Name: "Reid", UpdatedAt: time.Now().UTC()}); err != nil {
 		t.Fatalf("seed store: %v", err)
 	}
 
@@ -879,7 +757,7 @@ case "$1" in
     echo '{"signed_in":true}'
     ;;
   whoami)
-    echo '{"origin":"https://login.test","name":"Alice Owner","email":"alice@example.com","scope":"publish"}'
+    echo '{"origin":"https://login.test","name":"Alice Owner","email":"alice@example.com"}'
     ;;
   get)
     cat >/dev/null
@@ -926,7 +804,7 @@ esac
 	if err != nil {
 		t.Fatalf("Login() with real git error: %v", err)
 	}
-	if res.Name != "Alice Owner" || res.Email != "alice@example.com" || res.Scope != ScopePublish {
+	if res.Name != "Alice Owner" || res.Email != "alice@example.com" {
 		t.Errorf("unexpected LoginResult: %+v", res)
 	}
 

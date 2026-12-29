@@ -12,27 +12,17 @@ import (
 
 const (
 	// StoreVersion is the current schema version of auth.json.
-	StoreVersion = 1
-
-	// ScopePreview indicates a session authorized for preview work only.
-	ScopePreview = "preview"
-
-	// ScopePublish indicates a session authorized for both preview and Live Website publishing.
-	ScopePublish = "publish"
-
-	// ScopeUnknown indicates the credential helper did not report a session scope.
-	ScopeUnknown = "unknown"
+	StoreVersion = 2
 
 	storeDirPerm  = 0o700
 	storeFilePerm = 0o600
 )
 
-// Account stores non-secret identity and scope metadata for a single authenticated origin.
+// Account records the identity last seen at an origin, never its permissions.
 // It intentionally contains no tokens, passwords, workspace maps, or deployment records.
 type Account struct {
 	Name      string    `json:"name,omitempty"`
 	Email     string    `json:"email,omitempty"`
-	Scope     string    `json:"scope"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
@@ -93,9 +83,12 @@ func (s *Store) Load() (StoreData, error) {
 		return StoreData{}, fmt.Errorf("parse auth store %s: %w", s.Path, err)
 	}
 
-	if data.Version == 0 {
-		data.Version = StoreVersion
-	} else if data.Version != StoreVersion {
+	if data.Version < StoreVersion {
+		// Old records could be Git authorship overrides or scoped sessions.
+		// Treat them as signed out until login replaces the cache.
+		return newEmptyStoreData(), nil
+	}
+	if data.Version != StoreVersion {
 		return StoreData{}, fmt.Errorf("unsupported auth store version %d in %s", data.Version, s.Path)
 	}
 
@@ -194,7 +187,6 @@ func (s *Store) Upsert(origin string, account Account) error {
 	if err != nil {
 		return err
 	}
-	account.Scope = normalizeScope(account.Scope)
 	if !account.UpdatedAt.IsZero() {
 		account.UpdatedAt = account.UpdatedAt.UTC().Truncate(time.Second)
 	}
@@ -239,16 +231,5 @@ func newEmptyStoreData() StoreData {
 	return StoreData{
 		Version:  StoreVersion,
 		Accounts: make(map[string]Account),
-	}
-}
-
-func normalizeScope(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case ScopePreview:
-		return ScopePreview
-	case ScopePublish:
-		return ScopePublish
-	default:
-		return ScopeUnknown
 	}
 }
