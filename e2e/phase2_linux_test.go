@@ -38,7 +38,8 @@ func TestPhase2TerminalConsent(t *testing.T) {
 	w.write(dir, "index.md", "# Ready\n")
 	w.git(dir, "commit", "-am", "Review this")
 	rev := w.git(dir, "rev-parse", "HEAD")
-	review := "Ready to publish your website.\n\nWorking version: preview\nRevision: " + rev[:7] + " — Review this\n" +
+	review := "Ready to publish your website.\n\nWorking version: preview\nRevision: " + rev + "\nSubject: \"Review this\"\n" +
+		"Changed files:\nM\tindex.md\nWebsite remote: origin\n" +
 		"Live Website: " + liveURL + "\n\nThese changes will become publicly visible.\n" +
 		"Publish this revision to the Live Website? [y/N]\n"
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
@@ -53,7 +54,7 @@ func TestPhase2TerminalConsent(t *testing.T) {
 		text := string(out)
 		assertNoSecrets(t, "publish", text, "fixture-secret")
 		if !strings.Contains(text, review) || strings.Contains(text, "Live base:") ||
-			strings.Contains(text, rev) || strings.Contains(text, w.base) {
+			strings.Contains(text, w.base) {
 			t.Fatalf("unexpected publication review: %s", text)
 		}
 		if answer == "\n" {
@@ -67,7 +68,7 @@ func TestPhase2TerminalConsent(t *testing.T) {
 			if err != nil || !strings.Contains(text, "Your Live Website has been published.") {
 				t.Fatal(text)
 			}
-			w.state(dir, rev, "")
+			w.state(dir, w.base, rev)
 			w.log("releases", liveURL+" "+rev+"\n")
 		}
 	}

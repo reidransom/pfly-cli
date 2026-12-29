@@ -249,6 +249,8 @@ func translateError(err error, fallbackCode, fallbackMessage string) *CLIError {
 			msg = "This workspace is empty. Ask the developer to finish setting up the website."
 		case gitx.CodeDetachedHead:
 			msg = "Workspace is not on a working version."
+		case gitx.CodeUnreachableCommit, gitx.CodeRemoteBranchMissing:
+			msg = gitErr.Message
 		case gitx.CodeDirtyWorktree:
 			msg = "Your website has unsaved local changes."
 		}

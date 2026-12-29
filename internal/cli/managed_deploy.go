@@ -3,7 +3,6 @@ package cli
 import (
 	"context"
 	"errors"
-	"time"
 
 	"github.com/reidransom/pfly-cli/internal/gitx"
 	"github.com/reidransom/pfly-cli/internal/hosting"
@@ -22,6 +21,8 @@ func (w *lockedWorkspace) syncForDeploy(ctx context.Context, r *deploymentReport
 		return w.verifyContract()
 	}
 	switch {
+	case s.Branch == "":
+		r.Recovery = "Use Git to check out a commit reachable from a website branch or tag."
 	case errors.Is(err, gitx.ErrSyncRequired):
 		r.Recovery = "Run pfly sync and review your changes before trying again."
 	case errors.Is(err, gitx.ErrAccessDenied):

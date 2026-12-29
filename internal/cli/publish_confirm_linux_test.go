@@ -92,7 +92,7 @@ func TestPublishTerminalDirtyCancelAndRetry(t *testing.T) {
 		!strings.Contains(diag.String(), "TTY headline edit") || !strings.Contains(diag.String(), "[y/N]") {
 		t.Fatalf("unexpected cancel outcome: code=%d out=%s diag=%s", code, out, diag)
 	}
-	f.checkPublished(f.base, f.base, "draft", 0)
+	f.checkPublished("", 0)
 
 	// Re-running and accepting reuses the saved commit without creating a second commit.
 	if _, err := master.WriteString("y\n"); err != nil {
@@ -105,6 +105,5 @@ func TestPublishTerminalDirtyCancelAndRetry(t *testing.T) {
 		!strings.Contains(out.String(), "Your Live Website has been published.") {
 		t.Fatalf("unexpected retry outcome: code=%d out=%s diag=%s", code, out, diag)
 	}
-	f.checkPublished(saved, saved, "draft", 1)
+	f.checkPublished(saved, 1)
 }
-

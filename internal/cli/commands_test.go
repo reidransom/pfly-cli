@@ -990,7 +990,7 @@ func TestWorkspaceRefusals(t *testing.T) {
 					f.git("rev-parse", "HEAD") != before || f.git("status", "--porcelain") != status {
 					t.Fatalf("%v: unexpected exit or side effect: %d %s %s", flags, code, out, diag)
 				}
-				f.checkPublished(f.base, f.base, "draft", 0)
+				f.checkPublished("", 0)
 				if args[0] == "publish" {
 					if err := os.Remove(filepath.Join(f.dir, "edit")); err != nil {
 						t.Fatal(err)
