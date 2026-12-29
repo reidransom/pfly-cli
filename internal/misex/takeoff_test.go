@@ -101,6 +101,25 @@ directory="link"`} {
 	}
 }
 
+func TestManagedPinTakeoffBeforeIsolatedBuild(t *testing.T) {
+	original := t.TempDir()
+	dir := filepath.Join(original, ".local/bin")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	native, err := os.ReadFile("/usr/bin/true")
+	if err != nil {
+		t.Skip("native test executable unavailable")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "takeoff"), native, 0700); err != nil {
+		t.Fatal(err)
+	}
+	client := New(Options{Env: []string{"HOME=" + original}})
+	if err := client.PinTakeoff(original); err == nil {
+		t.Fatal("trusted an executable in the source checkout")
+	}
+}
+
 func TestManagedRejectsShadowedExecutable(t *testing.T) {
 	home, root := t.TempDir(), managedRoot(t)
 	bin := filepath.Join(home, ".local/bin")

@@ -77,6 +77,26 @@ func within(root, dir string) bool {
 	return true
 }
 
+// PinTakeoff checks the original checkout before running any website code.
+// Each subsequent invocation must resolve to the same installation, including
+// when the build runs in a different, temporary checkout.
+func (c *Client) PinTakeoff(root string) error {
+	_, _, err := c.resolveTakeoff(root)
+	return err
+}
+
+func (c *Client) resolveTakeoff(root string) (string, string, error) {
+	root, err := filepath.Abs(root)
+	if err == nil {
+		root, err = filepath.EvalSymlinks(root)
+	}
+	if err != nil {
+		return "", "", errors.New("invalid website directory")
+	}
+	binary, err := c.takeoffBinary.Resolve(c.runner, c.env, root, "takeoff")
+	return binary, root, err
+}
+
 // Command flags take precedence over project.toml. --expect-site additionally
 // requires Takeoff's own parser to agree with our verified repository assertion.
 func (c *Client) takeoff(root string, contract Contract, command, origin, site, token, branch, upload string) (execx.Spec, error) {
@@ -84,15 +104,7 @@ func (c *Client) takeoff(root string, contract Contract, command, origin, site, 
 		!auth.ValidDashOrigin(origin) || !auth.ValidHostingToken(token) {
 		return execx.Spec{}, errors.New("invalid hosting credential or website")
 	}
-	root, err := filepath.Abs(root)
-	if err != nil {
-		return execx.Spec{}, errors.New("invalid website directory")
-	}
-	root, err = filepath.EvalSymlinks(root)
-	if err != nil {
-		return execx.Spec{}, errors.New("invalid website directory")
-	}
-	binary, err := c.takeoffBinary.Resolve(c.runner, c.env, root, "takeoff")
+	binary, root, err := c.resolveTakeoff(root)
 	if err != nil {
 		return execx.Spec{}, err
 	}
