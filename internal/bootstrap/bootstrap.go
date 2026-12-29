@@ -441,10 +441,15 @@ func (b *Bootstrapper) miseWhich(ctx context.Context, misePath, tool string) (st
 }
 
 func (b *Bootstrapper) verifyToolVersion(ctx context.Context, toolPath string) bool {
+	// A PATH entry can be a script. Probe it with no user credentials.
+	env := slices.DeleteFunc(b.EffectiveEnv(), func(entry string) bool {
+		name, _, _ := strings.Cut(entry, "=")
+		return !execx.ToolVariable(name)
+	})
 	res, err := b.runner.Run(ctx, execx.Spec{
 		Name: toolPath,
 		Args: []string{"--version"},
-		Env:  b.EffectiveEnv(),
+		Env:  env,
 	})
 	return err == nil && res.ExitCode == 0
 }

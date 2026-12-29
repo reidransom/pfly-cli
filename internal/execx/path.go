@@ -7,6 +7,22 @@ import (
 	"strings"
 )
 
+// ToolVariable permits tool discovery and managed website tasks without inheriting
+// provider credentials or mise's serialized activation environment.
+func ToolVariable(name string) bool {
+	switch name {
+	case "HOME", "USER", "LOGNAME", "SHELL", "PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ",
+		"TMP", "TEMP", "TMPDIR", "SSL_CERT_FILE", "SSL_CERT_DIR",
+		"XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME",
+		"MISE_DATA_DIR", "MISE_CACHE_DIR", "MISE_STATE_DIR", "MISE_TRUSTED_CONFIG_PATHS",
+		"MISE_CEILING_PATHS", "MISE_PARANOID", "MISE_YES", "MISE_OFFLINE", "MISE_SELF_UPDATE_AVAILABLE",
+		"MISE_AUTO_INSTALL", "MISE_TASK_RUN_AUTO_INSTALL", "MISE_EXEC_AUTO_INSTALL", "MISE_NOT_FOUND_AUTO_INSTALL",
+		"GIT_TERMINAL_PROMPT", "GIT_NO_LAZY_FETCH", "GIT_OPTIONAL_LOCKS", "R2WARE_GIT_NO_BROWSER":
+		return true
+	}
+	return false
+}
+
 // EffectivePath returns a PATH string with ~/.local/bin and mise shims prepended
 // in priority order without duplicates.
 func EffectivePath(home, miseDataDir, xdgDataHome, currentPath string) string {
