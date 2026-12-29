@@ -17,6 +17,7 @@ import (
 )
 
 type deployFixture struct {
+	recorded *hosting.Source
 	*hostingFixture
 	live, preview hosting.Selection
 	phases        []string
@@ -56,6 +57,38 @@ func (f *deployFixture) handle(w http.ResponseWriter, r *http.Request) {
 		sendSelection(w, f.live)
 	case "selection?branch=" + f.preview.Branch, "previews/" + f.preview.Name:
 		sendSelection(w, f.preview)
+	case "source":
+		f.phases = append(f.phases, "source")
+		var data struct {
+			Branch, URL, Commit string
+			Generation          int64
+			UploadID            string  `json:"upload_id"`
+			SourceBranch        *string `json:"source_branch"`
+		}
+		if r.Method != "POST" || json.NewDecoder(r.Body).Decode(&data) != nil || data.UploadID != statusUpload || data.Commit != f.git("rev-parse", "HEAD") {
+			f.t.Fatalf("incorrect source write %+v", data)
+		}
+		dest := f.live
+		if data.Branch != dest.Branch {
+			dest = f.preview
+		}
+		if data.Branch != dest.Branch || data.URL != dest.URL || data.Generation != dest.Generation {
+			if f.mode != "stale" {
+				f.t.Fatalf("incorrect destination %+v", data)
+			}
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
+		branch := f.git("branch", "--show-current")
+		if (branch == "") != (data.SourceBranch == nil) || branch != "" && branch != *data.SourceBranch {
+			f.t.Fatalf("incorrect source branch %+v", data)
+		}
+		f.recorded = &hosting.Source{Commit: data.Commit, SourceBranch: branch}
+		id := statusUpload
+		if f.mode == "mismatch" {
+			id = statusOperation
+		}
+		fmt.Fprintf(w, `{"version":1,"upload_id":%q}`, id)
 	default:
 		f.t.Fatalf("unexpected service request %s %s", r.Method, r.URL)
 	}
@@ -85,6 +118,9 @@ func (f *deployFixture) transfer(s execx.Spec) execx.Result {
 		return execx.Result{Stdout: `{"upload_id":"` + statusUpload + `"}`}
 	case slices.Contains(s.Args, "finalize"):
 		f.phases = append(f.phases, "finalize")
+		if f.recorded == nil {
+			f.t.Fatal("finalized without evidence")
+		}
 		if !slices.Contains(s.Args, statusUpload) {
 			f.t.Fatalf("lost original upload %s", s.Args)
 		}
@@ -146,8 +182,39 @@ func (f *deployFixture) command(args ...string) (int, deploymentReport) {
 	return code, got
 }
 
+func TestManagedSourceBinding(t *testing.T) {
+	for _, tc := range []struct {
+		command  string
+		detached bool
+	}{{"share", false}, {"share", true}, {"publish", false}, {"publish", true}} {
+		t.Run(fmt.Sprintf("%s/detached=%t", tc.command, tc.detached), func(t *testing.T) {
+			f := newDeployFixture(t, "feature/header")
+			rev := f.git("rev-parse", "HEAD")
+			if tc.detached {
+				f.git("push", "origin", "HEAD:refs/heads/archive")
+				f.git("switch", "--detach")
+			}
+			before := runGitOrFail(t, f.env, f.website, "show-ref")
+			args := []string{"share", "--name", "client"}
+			if tc.command == "publish" {
+				if _, got := f.command("publish"); got.Plan == nil {
+					t.Fatalf("review: %+v", got.Error)
+				}
+				args = []string{"publish", "--confirm"}
+			}
+			code, got := f.command(args...)
+			if code != 0 || got.UploadID != statusUpload || !slices.Equal(f.phases, []string{"prepare", "build", "upload", "source", "finalize"}) || f.recorded == nil || f.recorded.Commit != rev || f.recorded.SourceBranch != f.git("branch", "--show-current") {
+				t.Fatalf("incorrect binding: %+v %+v %s", got, got.Error, f.phases)
+			}
+			if tc.detached && before != runGitOrFail(t, f.env, f.website, "show-ref") {
+				t.Fatal("pushed detached revision")
+			}
+		})
+	}
+}
+
 func TestManagedDeployRecovery(t *testing.T) {
-	for _, mode := range []string{"build failure", "stale", "changed", "lost", "reject push"} {
+	for _, mode := range []string{"build failure", "stale", "changed", "lost", "reject push", "mismatch"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newDeployFixture(t, "draft")
 			f.mode = mode

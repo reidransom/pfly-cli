@@ -94,11 +94,17 @@ func (w *lockedWorkspace) deploy(ctx context.Context, r *deploymentReport, s git
 			return err
 		}
 		phase.Token = client.Token
+		if err := w.checkBuildContract(root); err != nil {
+			return err
+		}
 		result, err = w.mise.RunUpload(ctx, root, phase)
 		if err != nil {
 			return err
 		}
 		phase.UploadID = result.UploadID
+		if err := w.recordSource(ctx, s, dest, phase.UploadID); err != nil {
+			return err
+		}
 		client, err = w.hostingClient(ctx, s)
 		if err != nil {
 			return err
@@ -129,6 +135,22 @@ func (w *lockedWorkspace) deploy(ctx context.Context, r *deploymentReport, s git
 		r.LiveWebsiteChanged = new(bool)
 	}
 	return err
+}
+
+// Only the original upload can receive the checkout evidence. A lost or
+// mismatched acknowledgement never authorizes a second write or finalize.
+func (w *lockedWorkspace) recordSource(ctx context.Context, s gitx.Snapshot, dest hosting.Selection, uploadID string) error {
+	client, err := w.hostingClient(ctx, s)
+	if err != nil {
+		return err
+	}
+	if err := w.git.VerifyLocal(ctx, w.root, s); err != nil {
+		return err
+	}
+	if err := client.Record(ctx, dest, uploadID, s.Revision, s.Branch); err != nil {
+		return WrapError("source_unverified", "Could not verify the source recorded for this upload. Publication stopped.", err)
+	}
+	return nil
 }
 
 func (w *lockedWorkspace) checkBuildContract(root string) error {
