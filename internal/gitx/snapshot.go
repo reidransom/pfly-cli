@@ -26,6 +26,9 @@ type Snapshot struct {
 	// Retain exact identity across Git operations without storing URL credentials.
 	originDigest [sha256.Size]byte
 	gitDir       string
+	changes      [sha256.Size]byte
+	mixed        bool
+	unsupported  bool
 	managed      bool
 }
 
@@ -77,7 +80,16 @@ func (c *Client) LocalSnapshot(ctx context.Context, dir string) (Snapshot, error
 		return s, newError(CodeGitCommand, ErrGitCommand, "Cannot determine the checked-out revision.", "")
 	}
 	if s.Branch == "(detached)" {
-		s.Branch = ""
+		// "(detached)" is itself a legal branch name.
+		s.Branch, err = c.CurrentBranch(ctx, dir)
+		if err != nil && !errors.Is(err, ErrDetachedHead) {
+			return s, err
+		}
+	}
+	if s.Dirty && s.Operation == "" {
+		if err := s.observeChanges(dir, status.Stdout); err != nil {
+			return s, err
+		}
 	}
 	if s.Revision == "(initial)" {
 		s.Revision = ""
@@ -230,6 +242,6 @@ func (c *Client) CommitSubject(ctx context.Context, dir, revision string) (strin
 	if !validOID(revision) {
 		return "", newError(CodeGitCommand, ErrGitCommand, "Cannot determine the revision to review.", "")
 	}
-	res, err := c.runGit(ctx, dir, "log", "-1", "--no-show-signature", "--format=%s", revision, "--")
+	res, err := c.runGit(ctx, dir, "--no-replace-objects", "log", "-1", "--no-show-signature", "--format=%s", revision, "--")
 	return strings.TrimSuffix(res.Stdout, "\n"), err
 }

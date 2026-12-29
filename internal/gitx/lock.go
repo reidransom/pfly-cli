@@ -33,18 +33,3 @@ func (c *Client) LockWriter(ctx context.Context, dir string) (*os.File, error) {
 	}
 	return f, nil
 }
-
-// CheckMainAvailable must be called while on the working branch before
-// switching to main or restoring a previous main ref.
-func (c *Client) CheckMainAvailable(ctx context.Context, dir string) error {
-	res, err := c.runGit(ctx, dir, "worktree", "list", "--porcelain", "-z")
-	if err != nil {
-		return err
-	}
-	for record := range strings.SplitSeq(res.Stdout, "\x00") {
-		if record == "branch refs/heads/main" {
-			return newError(CodeWorkspaceBusy, ErrWorkspaceBusy, "Another workspace is using main.", "")
-		}
-	}
-	return nil
-}

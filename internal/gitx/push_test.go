@@ -25,24 +25,24 @@ func TestPushOnlyPinnedBranch(t *testing.T) {
 	g.runGit(local, "config", "push.default", "matching")
 	g.runGit(local, "config", "remote.origin.push", "refs/heads/*:refs/heads/*")
 	g.runGit(local, "config", "remote.origin.mirror", "true")
-	if state, err := g.client.Push(ctx, local, base, true); state != PushNotAttempted || !errors.Is(err, ErrWorkspaceChanged) {
+	if state, err := g.client.SyncCheckout(ctx, local, base); state != PushNotAttempted || !errors.Is(err, ErrWorkspaceChanged) {
 		t.Fatalf("stale snapshot: %q %v", state, err)
 	}
-	if state, err := g.client.Push(ctx, local, g.snapshot(local), true); state != PushUpdated || err != nil {
+	if state, err := g.client.SyncCheckout(ctx, local, g.snapshot(local)); state != PushUpdated || err != nil {
 		t.Fatalf("first push: %q %v", state, err)
 	}
-	if got := g.runGit(local, "rev-parse", "--symbolic-full-name", "@{upstream}"); got != "refs/remotes/origin/preview" {
+	if got := g.runGit(local, "for-each-ref", "--format=%(upstream)", "refs/heads/preview"); got != "" {
 		t.Fatalf("upstream %q", got)
 	}
-	if state, err := g.client.Push(ctx, local, g.snapshot(local), false); state != PushUpToDate || err != nil {
+	if state, err := g.client.SyncCheckout(ctx, local, g.snapshot(local)); state != PushUpToDate || err != nil {
 		t.Fatalf("repeat push: %q %v", state, err)
 	}
 	second := g.commitFile(local, "edit", "second", "second")
-	if state, err := g.client.Push(ctx, local, g.snapshot(local), false); state != PushUpdated || err != nil {
+	if state, err := g.client.SyncCheckout(ctx, local, g.snapshot(local)); state != PushUpdated || err != nil {
 		t.Fatalf("fast-forward: %q %v", state, err)
 	}
 	g.commitFile(other, "different", "other", "other")
-	if state, err := g.client.Push(ctx, other, g.snapshot(other), true); state != PushRejected || !errors.Is(err, ErrSyncRequired) {
+	if state, err := g.client.SyncCheckout(ctx, other, g.snapshot(other)); state != PushRejected || !errors.Is(err, ErrSyncRequired) {
 		t.Fatalf("stale push: %q %v", state, err)
 	}
 	hook := "#!/bin/sh\necho 'scope denied https://user:hunter2@example.invalid/site.git' >&2\nexit 1\n"
@@ -50,7 +50,7 @@ func TestPushOnlyPinnedBranch(t *testing.T) {
 		t.Fatal(err)
 	}
 	g.commitFile(local, "edit", "third", "third")
-	if state, err := g.client.Push(ctx, local, g.snapshot(local), false); state != PushRejected || !errors.Is(err, ErrAccessDenied) || strings.Contains(err.Error(), "hunter2") {
+	if state, err := g.client.SyncCheckout(ctx, local, g.snapshot(local)); state != PushRejected || !errors.Is(err, ErrAccessDenied) || strings.Contains(err.Error(), "hunter2") {
 		t.Fatalf("permission denial: %q %v", state, err)
 	}
 	if refs := g.runGit(bare, "show-ref"); refs != base.Revision+" refs/heads/main\n"+second+" refs/heads/preview" {
@@ -70,7 +70,7 @@ func TestRefuseAmbiguousPush(t *testing.T) {
 			g.runGit(dir, "remote", "set-url", "--push", "origin", bare)
 			g.runGit(dir, "remote", "set-url", "--push", "--add", "origin", bare)
 		}
-		if state, err := g.client.Push(t.Context(), dir, s, true); state != PushNotAttempted || !errors.Is(err, ErrPushDestination) || strings.Contains(err.Error(), "hunter2") {
+		if state, err := g.client.SyncCheckout(t.Context(), dir, s); state != PushNotAttempted || !errors.Is(err, ErrPushDestination) || strings.Contains(err.Error(), "hunter2") {
 			t.Fatalf("%s URLs: %s %v", urls, state, err)
 		}
 	}
@@ -103,7 +103,7 @@ func TestUnverifiedPush(t *testing.T) {
 	}
 }
 
-func TestPushMainRequiresExpectedBase(t *testing.T) {
+func TestPushMainChecksFreshTip(t *testing.T) {
 	t.Parallel()
 	g := newTestGitEnv(t)
 	bare := g.initBareRepo("site.git", "main", false)
@@ -111,11 +111,11 @@ func TestPushMainRequiresExpectedBase(t *testing.T) {
 	g.runGit(dir, "checkout", "main")
 	g.commitFile(dir, "index.html", "reviewed", "reviewed")
 	reviewed := g.snapshot(dir)
-	if state, err := g.client.Push(t.Context(), dir, reviewed, false); state != PushUpdated || err != nil {
+	if state, err := g.client.SyncCheckout(t.Context(), dir, reviewed); state != PushUpdated || err != nil {
 		t.Fatalf("push main: %s %v", state, err)
 	}
-	if state, err := g.client.Push(t.Context(), dir, reviewed, false); state != PushNotAttempted || !errors.Is(err, ErrWorkspaceChanged) {
-		t.Fatalf("stale base: %s %v", state, err)
+	if state, err := g.client.SyncCheckout(t.Context(), dir, reviewed); state != PushUpToDate || err != nil {
+		t.Fatalf("fresh tip: %s %v", state, err)
 	}
 	if refs := g.runGit(bare, "show-ref"); refs != reviewed.Revision+" refs/heads/main" {
 		t.Fatalf("unexpected remote refs: %s", refs)
@@ -159,27 +159,21 @@ func TestFallbackRemoteOperations(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("new"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	s, err = g.client.SnapshotWithContract(ctx, dir, dash)
+	if err != nil {
+		t.Fatal(err)
+	}
 	s, created, err := g.client.SaveWorkingVersion(ctx, dir, s, "my work")
 	if err != nil || !created || s.Remote != "pfly" || !s.managed {
 		t.Fatalf("save: %+v %t %v", s, created, err)
 	}
-	if state, err := g.client.Push(ctx, dir, s, false); state != PushUpdated || err != nil {
+	if state, err := g.client.SyncCheckout(ctx, dir, s); state != PushUpdated || err != nil {
 		t.Fatalf("push: %s %v", state, err)
 	}
-	if err := g.client.VerifyDeploy(ctx, dir, s); err != nil {
+	if err := g.client.VerifyCheckout(ctx, dir, s); err != nil {
 		t.Fatal(err)
 	}
-	p, err := g.client.SwitchForPublish(ctx, dir, s, live)
-	if err != nil || p.Live.Remote != "pfly" || !p.Live.managed {
-		t.Fatalf("publish checkout: %+v %v", p.Live, err)
-	}
-	if state, err := g.client.PushPublication(ctx, dir, p.Live, dash, ""); state != PushUpdated || err != nil {
-		t.Fatalf("live push: %s %v", state, err)
-	}
-	if branch, err := g.client.RestorePublish(ctx, dir, p, false); err != nil || branch != "preview" {
-		t.Fatalf("restore: %s %v", branch, err)
-	}
-	if got := g.runGit(dash, "show-ref"); got != s.Revision+" refs/heads/main\n"+s.Revision+" refs/heads/preview" {
+	if got := g.runGit(dash, "show-ref"); got != live+" refs/heads/main\n"+s.Revision+" refs/heads/preview" {
 		t.Fatalf("unexpected Dash refs: %s", got)
 	}
 	if originRefs != g.runGit(dir, "for-each-ref", "refs/remotes/origin") || forgeRefs != g.runGit(forge, "show-ref") {
@@ -199,7 +193,7 @@ func TestFallbackPushRejectsCrossRemoteMapping(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if state, err := g.client.Push(t.Context(), dir, s, false); state != PushNotAttempted || !errors.Is(err, ErrPushDestination) {
+	if state, err := g.client.SyncCheckout(t.Context(), dir, s); state != PushNotAttempted || !errors.Is(err, ErrPushDestination) {
 		t.Fatalf("push with origin mapping: %q, %v", state, err)
 	}
 	if g.runGit(bare, "show-ref") != s.Revision+" refs/heads/main" || g.runGit(dir, "for-each-ref", "refs/remotes/origin/preview") != "" {
@@ -213,8 +207,7 @@ func TestPushUpstreamTracking(t *testing.T) {
 	}{
 		{"existing", "pfly", "origin", "origin"},
 		{"pruned", "pfly", "origin", "origin"},
-		{"unset", "pfly", "", "pfly"},
-		{"origin retains previous behavior", "origin", "pfly", "origin"},
+		{"existing pfly", "origin", "pfly", "pfly"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -233,7 +226,7 @@ func TestPushUpstreamTracking(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if state, err := g.client.Push(t.Context(), dir, s, true); err != nil || state != PushUpdated {
+			if state, err := g.client.SyncCheckout(t.Context(), dir, s); err != nil || state != PushUpdated {
 				t.Fatalf("push: %s %v", state, err)
 			}
 			remote := g.runGit(dir, "config", "--get", "branch.preview.remote")

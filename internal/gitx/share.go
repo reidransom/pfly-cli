@@ -14,33 +14,37 @@ const CodeIdentityMissing = "identity_missing"
 var ErrIdentityMissing = errors.New("missing author or committer identity")
 
 // SaveWorkingVersion stages the whole working version and makes at most one
-// commit. The caller holds the writer lock and has prepared the deploy task.
+// commit. The caller holds the writer lock. Never combine a user's staged
+// selection with unrelated edits or save work added since the snapshot.
 func (c *Client) SaveWorkingVersion(ctx context.Context, dir string, start Snapshot, message string) (Snapshot, bool, error) {
 	if err := start.RequireWorkingBranch(false); err != nil {
 		return start, false, err
 	}
-	if _, err := c.VerifyDestination(ctx, dir, start); err != nil {
-		return start, false, err
+	if start.mixed || start.unsupported {
+		return start, false, newError(CodeDirtyWorktree, ErrDirtyWorktree, "Review your edits with Git and commit the intended changes separately before continuing.", "")
 	}
-	// Check the advertised default before staging, even when the cached remote HEAD is stale.
-	if _, err := c.remoteHeads(ctx, dir, start.Remote, start.Branch); err != nil {
-		return start, false, err
-	}
-	current, err := c.checkWorkspace(ctx, dir, start, false)
-	if err != nil || !current.Dirty {
+	if !start.Dirty {
+		current, err := c.checkWorkspace(ctx, dir, start, true)
 		return current, false, err
 	}
 	for _, ident := range []string{"GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"} {
 		res, err := c.execGit(ctx, dir, "-c", "user.useConfigOnly=true", "var", ident)
 		if err != nil || strings.Contains(res.Stdout, "<>") {
-			return current, false, newError(CodeIdentityMissing, ErrIdentityMissing,
+			return start, false, newError(CodeIdentityMissing, ErrIdentityMissing,
 				"Run pfly login or ask the developer to configure your name and email.", "")
 		}
+	}
+	current, err := c.checkWorkspace(ctx, dir, start, false)
+	if err != nil {
+		return current, false, err
+	}
+	if current.changes != start.changes {
+		return current, false, workspaceChanged()
 	}
 	if _, err := c.runGit(ctx, dir, "add", "-A"); err != nil {
 		return current, false, err
 	}
-	// A staged edit and its unstaged reversal can cancel each other out.
+	// Clean filters may leave no changes to commit.
 	diff, err := c.execGit(ctx, dir, "diff", "--cached", "--quiet", "--no-ext-diff", start.Revision, "--")
 	if err != nil && diff.ExitCode != 1 {
 		return current, false, classifyGitError("check saved changes", diff, err)
@@ -48,6 +52,9 @@ func (c *Client) SaveWorkingVersion(ctx context.Context, dir string, start Snaps
 	current, err = c.checkWorkspace(ctx, dir, start, diff.ExitCode == 0)
 	if err != nil || diff.ExitCode == 0 {
 		return current, false, err
+	}
+	if current.mixed || current.unsupported {
+		return current, false, workspaceChanged()
 	}
 
 	_, commitErr := c.runGit(ctx, dir, "commit", "-m", message)
@@ -110,20 +117,4 @@ func (c Client) VerifyLocal(ctx context.Context, dir string, expected Snapshot) 
 	c.env = execx.MergeEnv(c.env, "GIT_NO_LAZY_FETCH=1")
 	_, err := c.checkWorkspace(ctx, dir, expected, true)
 	return err
-}
-
-// VerifyDeploy checks the exact checkout before contacting the remote and again
-// after the fresh tip lookup, in case it changed while waiting.
-func (c *Client) VerifyDeploy(ctx context.Context, dir string, expected Snapshot) error {
-	if err := c.VerifyLocal(ctx, dir, expected); err != nil {
-		return err
-	}
-	heads, err := c.remoteHeads(ctx, dir, expected.Remote, expected.Branch)
-	if err != nil {
-		return err
-	}
-	if heads.Working != expected.Revision {
-		return newError(CodeSyncRequired, ErrSyncRequired, "The online revision changed. Sync and review your website again.", "")
-	}
-	return c.VerifyLocal(ctx, dir, expected)
 }

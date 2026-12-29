@@ -168,13 +168,7 @@ func TestWriterLock(t *testing.T) {
 	ctx := t.Context()
 	dir := g.snapshotDir(g.initBareRepo("example.git", "main", false))
 	linked := filepath.Join(t.TempDir(), "linked\nworkspace")
-	if err := g.client.CheckMainAvailable(ctx, dir); err != nil {
-		t.Fatal(err)
-	}
 	g.runGit(dir, "worktree", "add", linked, "main")
-	if err := g.client.CheckMainAvailable(ctx, dir); !errors.Is(err, ErrWorkspaceBusy) {
-		t.Fatalf("main availability: %v", err)
-	}
 	child := exec.Command(os.Args[0], "-test.run=^TestWriterLock$")
 	child.Env = execx.MergeEnv(g.env, "PFLY_LOCK_TEST_DIR="+linked)
 	if out, err := child.CombinedOutput(); err == nil || child.ProcessState.ExitCode() != 23 {

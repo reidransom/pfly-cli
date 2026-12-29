@@ -15,6 +15,7 @@ const (
 	CodePushRejected          = "push_rejected"
 	CodeAccessDenied          = "access_denied"
 	CodeSyncRequired          = "sync_required"
+	CodeUnreachableCommit     = "unreachable_commit"
 	CodePushDestination       = "push_destination_mismatch"
 	CodeRemoteMainMissing     = "remote_main_missing"
 	CodeDefaultBranchMismatch = "default_branch_mismatch"
@@ -39,6 +40,7 @@ var (
 	ErrPushRejected          = errors.New("push rejected")
 	ErrAccessDenied          = errors.New("permission denied")
 	ErrSyncRequired          = errors.New("synchronization required")
+	ErrUnreachableCommit     = errors.New("commit unreachable on website remote")
 	ErrPushDestination       = errors.New("ambiguous push destination")
 	ErrNoMatchingRemote      = errors.New("no remote matches the asserted repository")
 	ErrRemoteMainMissing     = errors.New("remote is missing main")

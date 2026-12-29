@@ -83,7 +83,7 @@ func TestDestinationDriftBeforeSaveAndVerification(t *testing.T) {
 	if err := g.client.VerifyLocal(ctx, dir, s); !errors.Is(err, ErrWorkspaceChanged) {
 		t.Fatalf("local verification: %v", err)
 	}
-	if err := g.client.VerifyDeploy(ctx, dir, s); !errors.Is(err, ErrWorkspaceChanged) {
+	if err := g.client.VerifyCheckout(ctx, dir, s); !errors.Is(err, ErrWorkspaceChanged) {
 		t.Fatalf("remote verification: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "edit"), []byte("draft"), 0600); err != nil {
@@ -115,15 +115,13 @@ func TestRecheckAfterTipLookup(t *testing.T) {
 			state, want := PushNotAttempted, ErrWorkspaceChanged
 			var err error
 			switch mode {
-			case "share":
-				state, err = g.client.Push(t.Context(), dir, s, true)
-			case "live":
-				state, err = g.client.PushPublication(t.Context(), dir, s, bare, "")
+			case "share", "live":
+				state, err = g.client.SyncCheckout(t.Context(), dir, s)
 			default:
 				if mode == "duplicate tip" {
 					want = ErrGitCommand
 				}
-				err = g.client.VerifyDeploy(t.Context(), dir, s)
+				err = g.client.VerifyCheckout(t.Context(), dir, s)
 			}
 			if state != PushNotAttempted || !errors.Is(err, want) {
 				t.Fatalf("unexpected result: %s %v", state, err)

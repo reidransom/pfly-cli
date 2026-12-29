@@ -2,7 +2,6 @@ package gitx
 
 import (
 	"context"
-	"slices"
 	"strings"
 
 	"github.com/reidransom/pfly-cli/internal/execx"
@@ -16,84 +15,70 @@ const (
 	PushUnknown      = "unknown"
 )
 
-// Push sends only the expected checked-out commit to the same branch on the selected remote.
-// A caller publishing main must have confirmed the plan and switched to main.
-// A tracking failure after a successful push preserves the push outcome.
-func (c *Client) Push(ctx context.Context, dir string, expected Snapshot, track bool) (string, error) {
-	return c.push(ctx, dir, expected, track, "", "")
-}
-
-// PushPublication confines a one-time approval to the reviewed live push.
-// Other providers and full publish sessions need no additional header.
-func (c *Client) PushPublication(ctx context.Context, dir string, expected Snapshot, repository, intent string) (string, error) {
-	if expected.Branch != DefaultLiveBranch || repository == "" {
-		return PushNotAttempted, workspaceChanged()
+// SyncCheckout proves the captured checkout is online before a hosted build.
+// Detached HEAD never writes a ref. Attached pushes use the exact captured
+// object and destination ref, without setting or changing any upstream.
+func (c *Client) SyncCheckout(ctx context.Context, dir string, expected Snapshot) (string, error) {
+	if expected.Branch == "" {
+		return PushNotAttempted, c.VerifyCheckout(ctx, dir, expected)
 	}
-	return c.push(ctx, dir, expected, false, repository, intent)
-}
-
-func (c *Client) push(ctx context.Context, dir string, expected Snapshot, track bool, repository, intent string) (string, error) {
-	if err := expected.RequireWorkingBranch(true); err != nil {
+	if err := c.VerifyLocal(ctx, dir, expected); err != nil {
 		return PushNotAttempted, err
 	}
-	dest, err := c.VerifyDestination(ctx, dir, expected)
+	tip, _, err := c.RemoteHeadFor(ctx, dir, expected.Remote, expected.Branch)
 	if err != nil {
 		return PushNotAttempted, err
 	}
-	if repository != "" && dest != repository {
-		return PushNotAttempted, workspaceChanged()
-	}
-	heads, err := c.remoteHeads(ctx, dir, expected.Remote, expected.Branch)
-	if err != nil {
-		return PushNotAttempted, err
-	}
-	if expected.Branch == DefaultLiveBranch && heads.Main != expected.OriginMain {
-		return PushNotAttempted, newError(CodeWorkspaceChanged, ErrWorkspaceChanged, "The live revision changed before the push. Review the new revision.", "")
-	}
-	if expected.Remote == FallbackRemote {
-		if err := c.checkTrackingRefs(ctx, dir, expected.Remote); err != nil {
+	if tip == expected.Revision {
+		if err := c.VerifyLocal(ctx, dir, expected); err != nil {
 			return PushNotAttempted, err
 		}
+		return PushUpToDate, nil
 	}
-	if _, err := c.checkWorkspace(ctx, dir, expected, true); err != nil {
+	if err := c.checkTrackingRefs(ctx, dir, expected.Remote); err != nil {
+		return PushNotAttempted, err
+	}
+	// The advertisement may have invoked a credential helper.
+	if err := c.VerifyLocal(ctx, dir, expected); err != nil {
 		return PushNotAttempted, err
 	}
 	refspec := expected.Revision + ":refs/heads/" + expected.Branch
-	spec := execx.Spec{
-		Name: c.gitPath, Dir: dir, Env: c.env, ExtraEnv: []string{"LC_ALL=C"},
+	res, err := c.runner.Run(ctx, execx.Spec{
+		Name: c.gitPath, Dir: dir, Env: c.env,
+		ExtraEnv: []string{"LC_ALL=C", "GIT_NO_REPLACE_OBJECTS=1"},
 		Args: []string{"-c", "remote." + expected.Remote + ".mirror=false", "push", "--porcelain", "--no-follow-tags",
 			"--recurse-submodules=no", expected.Remote, refspec},
-	}
-	if intent != "" {
-		// Keep the value out of argv, config files, redirects and Git traces.
-		spec.Env = slices.DeleteFunc(slices.Clone(c.env), func(entry string) bool {
-			return strings.HasPrefix(entry, "GIT_TRACE") || strings.HasPrefix(entry, "GIT_CURL_VERBOSE=")
-		})
-		spec.ExtraEnv = append(spec.ExtraEnv, "PFLY_GIT_HEADER=X-R2ware-Publish-Intent: "+intent)
-		spec.Args = append([]string{
-			"--config-env=http." + repository + ".extraHeader=PFLY_GIT_HEADER",
-			"-c", "http." + repository + ".followRedirects=false",
-		}, spec.Args...)
-	}
-	res, err := c.runner.Run(ctx, spec)
+	})
 	state, err := pushOutcome(refspec, res, err)
-	if err != nil || !track {
+	if err != nil {
 		return state, err
 	}
-	if expected.Remote == FallbackRemote {
-		// A configured upstream still belongs to the developer even when
-		// its tracking ref has been pruned or has never been fetched.
-		merge, err := c.execGit(ctx, dir, "config", "--get", "branch."+expected.Branch+".merge")
-		if err == nil {
-			return state, nil
+	if err := c.VerifyCheckout(ctx, dir, expected); err != nil {
+		return PushUnknown, err
+	}
+	return state, nil
+}
+
+// VerifyCheckout rechecks both local identity and fresh remote proof without
+// pushing or updating tracking refs. Reuse it immediately before selection.
+func (c *Client) VerifyCheckout(ctx context.Context, dir string, expected Snapshot) error {
+	if err := c.VerifyLocal(ctx, dir, expected); err != nil {
+		return err
+	}
+	if expected.Branch == "" {
+		if err := c.verifyReachable(ctx, dir, expected); err != nil {
+			return err
 		}
-		if merge.ExitCode != 1 {
-			return state, newError(CodeGitCommand, ErrGitCommand, "Cannot inspect the current upstream.", "")
+	} else {
+		tip, _, err := c.RemoteHeadFor(ctx, dir, expected.Remote, expected.Branch)
+		if err != nil {
+			return err
+		}
+		if tip != expected.Revision {
+			return newError(CodeSyncRequired, ErrSyncRequired, "The online revision changed. Sync and review your website again.", "")
 		}
 	}
-	// --set-upstream on an OID refspec does not attach the local branch.
-	_, err = c.runGit(ctx, dir, "branch", "--set-upstream-to="+trackingRef(expected.Remote, expected.Branch), expected.Branch)
-	return state, err
+	return c.VerifyLocal(ctx, dir, expected)
 }
 
 // Even an explicit push refspec lets Git update local refs according to the
@@ -104,8 +89,9 @@ func (c *Client) checkTrackingRefs(ctx context.Context, dir, remote string) erro
 		return newError(CodeGitCommand, ErrGitCommand, "Cannot inspect the "+remote+" fetch mappings.", "")
 	}
 	for mapping := range strings.SplitSeq(res.Stdout, "\x00") {
-		_, dst, _ := strings.Cut(mapping, ":")
-		if dst != "" && !strings.HasPrefix(dst, trackingRef(remote, "")) {
+		src, dst, _ := strings.Cut(strings.TrimPrefix(mapping, "+"), ":")
+		branch, head := strings.CutPrefix(src, "refs/heads/")
+		if dst != "" && (!head || dst != trackingRef(remote, branch)) {
 			return newError(CodePushDestination, ErrPushDestination,
 				"Configure remote."+remote+".fetch to update only "+trackingRef(remote, "*")+".", "")
 		}
