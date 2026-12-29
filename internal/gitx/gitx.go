@@ -35,17 +35,6 @@ type CloneResult struct {
 	Cloned bool
 }
 
-// BranchResult reports the outcome of EnsureWorkingBranch.
-type BranchResult struct {
-	Branch         string
-	PreviousBranch string
-	DefaultBranch  string
-	Switched       bool
-	Created        bool
-	TrackedRemote  bool
-	FastForwarded  bool
-}
-
 // New constructs a Client with defaults for any omitted Options fields.
 func New(opts Options) *Client {
 	env := opts.Env
@@ -201,164 +190,22 @@ func (c *Client) CloneOrReuse(ctx context.Context, repoURL, targetDir string) (C
 	return CloneResult{Dir: root, Cloned: false}, nil
 }
 
-// EnsureWorkingBranch enforces a safe non-main working branch in repoDir:
-//   - Fails safely with ErrDetachedHead (detached_head) if HEAD is detached.
-//   - If requestedBranch is empty and already on any non-default branch, stays on that branch
-//     even when uncommitted changes are present.
-//   - Otherwise validates the target branch (default "preview") and switches to it only when
-//     the worktree is clean (failing safely with ErrDirtyWorktree / dirty_worktree if dirty):
-//     1. If local target exists: checks it out, and fast-forwards via `merge --ff-only <default>`
-//     ONLY if local target is strictly an ancestor of the default branch (no diverged commits).
-//     2. Else if origin/<target> exists: creates local target tracking origin/<target>.
-//     3. Else: creates local target branched from the default branch (e.g. main).
-func (c *Client) EnsureWorkingBranch(ctx context.Context, repoDir, requestedBranch string) (BranchResult, error) {
-	current, err := c.CurrentBranch(ctx, repoDir)
-	if err != nil {
-		return BranchResult{}, err
-	}
-
-	res, err := c.execGit(ctx, repoDir, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+// PreviewBranch observes Git's checkout without contacting a remote or
+// refreshing the index. An empty branch is a valid detached checkout.
+func (c *Client) PreviewBranch(ctx context.Context, dir string) (string, error) {
+	res, err := c.execGit(ctx, dir, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
 	if err != nil {
 		if res.ExitCode == 1 {
-			return BranchResult{}, newError(CodeUnbornHead, ErrUnbornHead,
-				"Workspace has no checked-out commit.", "Ask the developer to push the website and root mise.toml to main on origin and verify the default branch.")
+			return "", newError(CodeUnbornHead, ErrUnbornHead, "No commit is checked out.",
+				"Check out an existing revision with Git. Use pfly init only for a new, empty website.")
 		}
-		return BranchResult{}, classifyGitError("inspect current revision", res, err)
+		return "", classifyGitError("inspect current revision", res, err)
 	}
-
-	defaultBranch, err := c.DefaultBranch(ctx, repoDir)
-	if err != nil {
-		return BranchResult{}, err
+	branch, err := c.CurrentBranch(ctx, dir)
+	if errors.Is(err, ErrDetachedHead) {
+		return "", nil
 	}
-
-	isDefault := current == defaultBranch || current == DefaultLiveBranch
-
-	if requestedBranch == "" && !isDefault {
-		c.verbosef("staying on existing working branch %s", current)
-		return BranchResult{
-			Branch:         current,
-			PreviousBranch: current,
-			DefaultBranch:  defaultBranch,
-		}, nil
-	}
-
-	target := requestedBranch
-	if target == "" {
-		target = DefaultWorkingBranch
-	}
-
-	if err := ValidateBranchName(target); err != nil {
-		return BranchResult{}, err
-	}
-	if target == defaultBranch {
-		return BranchResult{}, newError(CodeInvalidBranchName, ErrInvalidBranchName,
-			fmt.Sprintf("branch name %q is the repository's live branch and cannot be used as a working branch", target), "")
-	}
-
-	if current == target {
-		c.verbosef("already on working branch %s", target)
-		return BranchResult{
-			Branch:         current,
-			PreviousBranch: current,
-			DefaultBranch:  defaultBranch,
-		}, nil
-	}
-
-	clean, err := c.IsClean(ctx, repoDir)
-	if err != nil {
-		return BranchResult{}, err
-	}
-	if !clean {
-		return BranchResult{}, newError(CodeDirtyWorktree, ErrDirtyWorktree,
-			fmt.Sprintf("cannot switch from %s to %s with uncommitted changes", current, target),
-			"save, commit, or discard your local changes before switching branches")
-	}
-
-	localTargetRef := "refs/heads/" + target
-	localExists, err := c.refExists(ctx, repoDir, localTargetRef)
-	if err != nil {
-		return BranchResult{}, err
-	}
-
-	if localExists {
-		c.verbosef("checking out existing local branch %s", target)
-		if _, err := c.runGit(ctx, repoDir, "checkout", target); err != nil {
-			return BranchResult{}, err
-		}
-
-		fastForwarded, err := c.fastForwardIfStrictAncestor(ctx, repoDir, target, defaultBranch)
-		if err != nil {
-			return BranchResult{}, err
-		}
-
-		return BranchResult{
-			Branch:         target,
-			PreviousBranch: current,
-			DefaultBranch:  defaultBranch,
-			Switched:       true,
-			FastForwarded:  fastForwarded,
-		}, nil
-	}
-
-	remoteTargetRef := trackingRef(DefaultRemote, target)
-	remoteExists, err := c.refExists(ctx, repoDir, remoteTargetRef)
-	if err != nil {
-		return BranchResult{}, err
-	}
-
-	if remoteExists {
-		c.verbosef("creating local branch %s tracking origin/%s", target, target)
-		if _, err := c.runGit(ctx, repoDir, "checkout", "-b", target, "--track", DefaultRemote+"/"+target); err != nil {
-			return BranchResult{}, err
-		}
-		return BranchResult{
-			Branch:         target,
-			PreviousBranch: current,
-			DefaultBranch:  defaultBranch,
-			Switched:       true,
-			Created:        true,
-			TrackedRemote:  true,
-		}, nil
-	}
-
-	// Create a new local branch from the default branch (e.g. main) when that ref exists.
-	localDefaultRef := "refs/heads/" + defaultBranch
-	hasLocalDefault, err := c.refExists(ctx, repoDir, localDefaultRef)
-	if err != nil {
-		return BranchResult{}, err
-	}
-
-	if hasLocalDefault {
-		c.verbosef("creating local branch %s from %s", target, defaultBranch)
-		if _, err := c.runGit(ctx, repoDir, "checkout", "-b", target, defaultBranch); err != nil {
-			return BranchResult{}, err
-		}
-	} else {
-		remoteDefaultRef := trackingRef(DefaultRemote, defaultBranch)
-		hasRemoteDefault, err := c.refExists(ctx, repoDir, remoteDefaultRef)
-		if err != nil {
-			return BranchResult{}, err
-		}
-		if hasRemoteDefault {
-			c.verbosef("creating local branch %s from origin/%s", target, defaultBranch)
-			if _, err := c.runGit(ctx, repoDir, "checkout", "-b", target, "--no-track", DefaultRemote+"/"+defaultBranch); err != nil {
-				return BranchResult{}, err
-			}
-		} else {
-			c.verbosef("creating local branch %s", target)
-			if _, err := c.runGit(ctx, repoDir, "checkout", "-b", target); err != nil {
-				return BranchResult{}, err
-			}
-		}
-	}
-
-	return BranchResult{
-		Branch:         target,
-		PreviousBranch: current,
-		DefaultBranch:  defaultBranch,
-		Switched:       true,
-		Created:        true,
-	}, nil
+	return branch, err
 }
 
 // RepoRoot returns the top-level working tree directory for the Git repository containing dir.
@@ -398,7 +245,7 @@ func (c *Client) RemoteURL(ctx context.Context, repoDir, remote string) (string,
 
 // CurrentBranch returns the active branch name in repoDir, or ErrDetachedHead if HEAD is detached.
 func (c *Client) CurrentBranch(ctx context.Context, repoDir string) (string, error) {
-	res, err := c.execGit(ctx, repoDir, "symbolic-ref", "--short", "-q", "HEAD")
+	res, err := c.execGit(ctx, repoDir, "symbolic-ref", "-q", "HEAD")
 	if err != nil {
 		if res.ExitCode == 1 {
 			return "", newError(CodeDetachedHead, ErrDetachedHead,
@@ -407,8 +254,8 @@ func (c *Client) CurrentBranch(ctx context.Context, repoDir string) (string, err
 		}
 		return "", classifyGitError("determine current git branch", res, err)
 	}
-	branch := strings.TrimSpace(res.Stdout)
-	if branch == "" {
+	branch, ok := strings.CutPrefix(strings.TrimSuffix(res.Stdout, "\n"), "refs/heads/")
+	if !ok || branch == "" {
 		return "", newError(CodeDetachedHead, ErrDetachedHead,
 			"repository is in a detached HEAD state",
 			"check out a branch before continuing")
@@ -464,58 +311,12 @@ func (c *Client) cloneRepo(ctx context.Context, repoURL, targetDir string) error
 	return nil
 }
 
-func (c *Client) fastForwardIfStrictAncestor(ctx context.Context, repoDir, target, defaultBranch string) (bool, error) {
-	defaultRef := "refs/heads/" + defaultBranch
-	hasDefault, err := c.refExists(ctx, repoDir, defaultRef)
-	if err != nil || !hasDefault {
-		return false, err
-	}
-
-	targetSHA, err := c.revParse(ctx, repoDir, "refs/heads/"+target)
-	if err != nil {
-		return false, err
-	}
-	defaultSHA, err := c.revParse(ctx, repoDir, defaultRef)
-	if err != nil {
-		return false, err
-	}
-	if targetSHA == defaultSHA {
-		return false, nil
-	}
-
-	isAncestor, err := c.IsAncestor(ctx, repoDir, "refs/heads/"+target, defaultRef)
-	if err != nil {
-		return false, err
-	}
-	if !isAncestor {
-		c.verbosef("branch %s has diverged from or is ahead of %s; keeping local commits untouched", target, defaultBranch)
-		return false, nil
-	}
-
-	c.verbosef("fast-forwarding %s to %s", target, defaultBranch)
-	if _, err := c.runGit(ctx, repoDir, "merge", "--ff-only", defaultBranch); err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
 func (c *Client) isBareRepository(ctx context.Context, dir string) (bool, error) {
 	res, err := c.execGit(ctx, dir, "rev-parse", "--is-bare-repository")
 	if err != nil {
 		return false, classifyGitError("inspect git repository", res, err)
 	}
 	return strings.TrimSpace(res.Stdout) == "true", nil
-}
-
-func (c *Client) refExists(ctx context.Context, repoDir, ref string) (bool, error) {
-	res, err := c.execGit(ctx, repoDir, "show-ref", "--verify", "--quiet", ref)
-	if err != nil {
-		if res.ExitCode == 1 {
-			return false, nil
-		}
-		return false, classifyGitError("check git ref "+ref, res, err)
-	}
-	return true, nil
 }
 
 func (c *Client) revParse(ctx context.Context, repoDir, ref string) (string, error) {

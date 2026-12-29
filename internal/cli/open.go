@@ -16,14 +16,11 @@ type openJSONOutput struct {
 }
 
 func newOpenCommand(app *App) *cobra.Command {
-	var (
-		dirFlag    string
-		branchFlag string
-	)
+	var dirFlag string
 
 	cmd := &cobra.Command{
 		Use:   "open <repository>",
-		Short: "Prepare and open a website workspace",
+		Short: "Clone or reopen a website without changing the Git checkout",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
@@ -31,14 +28,6 @@ func newOpenCommand(app *App) *cobra.Command {
 			target, err := gitx.ParseRepoTarget(args[0], gitx.DefaultOrigin)
 			if err != nil {
 				return translateError(err, gitx.CodeInvalidRepoTarget, "Invalid website repository.")
-			}
-
-			requestedBranch := ""
-			if cmd.Flags().Changed("branch") {
-				requestedBranch = branchFlag
-				if err := gitx.ValidateBranchName(requestedBranch); err != nil {
-					return translateError(err, gitx.CodeInvalidBranchName, "Invalid working version name.")
-				}
 			}
 
 			bs := app.newBootstrapper()
@@ -85,9 +74,9 @@ func newOpenCommand(app *App) *cobra.Command {
 				return translateError(err, gitx.CodeGitCommand, "Could not download your website.")
 			}
 
-			branchRes, err := gitClient.EnsureWorkingBranch(ctx, cloneRes.Dir, requestedBranch)
+			branch, err := gitClient.PreviewBranch(ctx, cloneRes.Dir)
 			if err != nil {
-				return translateError(err, gitx.CodeGitCommand, "Could not prepare your working version.")
+				return translateError(err, gitx.CodeGitCommand, "Could not inspect your checkout.")
 			}
 
 			miseClient := misex.New(misex.Options{
@@ -115,7 +104,7 @@ func newOpenCommand(app *App) *cobra.Command {
 			if app.Printer.IsJSON() {
 				return app.Printer.SuccessJSON("open", openJSONOutput{
 					Workspace:          cloneRes.Dir,
-					Branch:             branchRes.Branch,
+					Branch:             branch,
 					LocalPreviewURL:    previewRes.URL,
 					LiveWebsiteChanged: false,
 				})
@@ -142,9 +131,7 @@ func newOpenCommand(app *App) *cobra.Command {
 		},
 	}
 
-	f := cmd.Flags()
-	f.StringVar(&dirFlag, "dir", "", "Target folder for your website workspace")
-	f.StringVar(&branchFlag, "branch", gitx.DefaultWorkingBranch, "Working version name")
+	cmd.Flags().StringVar(&dirFlag, "dir", "", "Target folder for your website workspace")
 
 	return cmd
 }
@@ -156,7 +143,7 @@ func needsR2wareAuth(target gitx.RepoTarget) bool {
 	case gitx.TargetKindSlug:
 		return true
 	case gitx.TargetKindHTTPS:
-		return auth.ValidTaskOrigin(target.Origin)
+		return auth.ValidDashOrigin(target.Origin)
 	default:
 		return false
 	}

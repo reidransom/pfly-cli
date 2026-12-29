@@ -274,7 +274,7 @@ func TestEndToEnd_OpenAndPreviewWithBareRepoAndRealMise(t *testing.T) {
 	bareRepo := createBareFixtureRepo(t, env, "my-site", compliantMiseTOML(srv.URL, deployMarker))
 	workParent := t.TempDir()
 
-	// 1. pfly open <bare-repo> --no-browser clones into ./my-site, switches to preview,
+	// 1. pfly open <bare-repo> --no-browser clones into ./my-site, keeps the default checkout,
 	// trusts root mise.toml, runs mise install + preview, and prints PRD §9 human output.
 	browserSpy := &spyBrowser{}
 	authSpy := &spyAuthService{}
@@ -311,8 +311,8 @@ func TestEndToEnd_OpenAndPreviewWithBareRepoAndRealMise(t *testing.T) {
 
 	clonedDir := filepath.Join(workParent, "my-site")
 	branch := runGitOrFail(t, env, clonedDir, "symbolic-ref", "--short", "HEAD")
-	if branch != "preview" {
-		t.Fatalf("cloned repo branch = %q, want preview", branch)
+	if branch != "main" {
+		t.Fatalf("cloned repo branch = %q, want main", branch)
 	}
 
 	// 2. Edit a file inside ./my-site, then re-run pfly open <bare-repo> --no-browser
@@ -359,7 +359,7 @@ func TestEndToEnd_OpenAndPreviewWithBareRepoAndRealMise(t *testing.T) {
 	if openPayload["ok"] != true ||
 		openPayload["command"] != "open" ||
 		openPayload["workspace"] != clonedDir ||
-		openPayload["branch"] != "preview" ||
+		openPayload["branch"] != "main" ||
 		openPayload["local_preview_url"] != srv.URL ||
 		openPayload["live_website_changed"] != false {
 		t.Errorf("unexpected open --json payload: %+v", openPayload)
@@ -417,7 +417,7 @@ func TestEndToEnd_OpenAndPreviewWithBareRepoAndRealMise(t *testing.T) {
 	if previewPayload["ok"] != true ||
 		previewPayload["command"] != "preview" ||
 		previewPayload["workspace"] != clonedDir ||
-		previewPayload["branch"] != "preview" ||
+		previewPayload["branch"] != "main" ||
 		previewPayload["local_preview_url"] != srv.URL ||
 		previewPayload["live_website_changed"] != false {
 		t.Errorf("unexpected preview --json payload: %+v", previewPayload)
@@ -429,50 +429,46 @@ func TestEndToEnd_OpenAndPreviewWithBareRepoAndRealMise(t *testing.T) {
 	}
 }
 
-func TestEndToEnd_PreviewSwitchesOffMainAndRejectsUnsafeStates(t *testing.T) {
+func TestPreviewFollowsGitCheckoutSignedOut(t *testing.T) {
 	requireRealGitAndMise(t)
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	}))
+	env := isolatedToolEnv(t, t.TempDir())
+	marker := filepath.Join(t.TempDir(), "preview.html")
+	srv := httptest.NewServer(http.FileServer(http.Dir(filepath.Dir(marker))))
 	defer srv.Close()
-
-	homeDir := t.TempDir()
-	env := isolatedToolEnv(t, homeDir)
-	deployMarker := filepath.Join(t.TempDir(), "deploy-marker")
-	repoDir := createLocalFixtureRepo(t, env, compliantMiseTOML(srv.URL, deployMarker))
-
-	// Initially on main; pfly preview --dir <repoDir> switches to preview automatically.
-	app, stdout, stderr := newIsolatedApp(env, t.TempDir(), &spyBrowser{}, nil)
-	code := ExecuteCommand(NewRootCommand(app), app, []string{"preview", "--dir", repoDir, "--no-browser", "--json"})
-	if code != 0 {
-		t.Fatalf("preview from main failed (code %d): stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	contract := strings.Replace(compliantMiseTOML(srv.URL+"/preview.html", ""), "echo \"starting preview server on stderr\" >&2",
+		fmt.Sprintf("cp index.html %q", marker), 1)
+	dir := createLocalFixtureRepo(t, env, contract)
+	authSpy := &spyAuthService{}
+	for _, branch := range []string{"main", "placeholder", "feature/new-header", ""} {
+		if branch == "" {
+			runGitOrFail(t, env, dir, "switch", "--detach", "main")
+		} else if branch != "main" {
+			runGitOrFail(t, env, dir, "switch", "-c", branch)
+		}
+		text := "unsaved:" + branch
+		if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte(text), 0644); err != nil {
+			t.Fatal(err)
+		}
+		refs := runGitOrFail(t, env, dir, "show-ref", "--head")
+		app, stdout, stderr := newIsolatedApp(env, t.TempDir(), &spyBrowser{}, authSpy)
+		code := ExecuteCommand(NewRootCommand(app), app, []string{"preview", "--dir", dir, "--json"})
+		var result previewJSONOutput
+		if code != 0 || json.Unmarshal(stdout.Bytes(), &result) != nil || result.Branch != branch ||
+			len(authSpy.loginCalls) != 0 || runGitOrFail(t, env, dir, "show-ref", "--head") != refs {
+			t.Fatalf("preview %q exit=%d stdout=%s stderr=%s", branch, code, stdout, stderr)
+		}
+		if data, err := os.ReadFile(marker); err != nil || string(data) != text {
+			t.Fatalf("preview page %q: %s %v", branch, data, err)
+		}
+		if branch != "" {
+			runGitOrFail(t, env, dir, "commit", "-am", text)
+		}
 	}
-	if got := runGitOrFail(t, env, repoDir, "symbolic-ref", "--short", "HEAD"); got != "preview" {
-		t.Fatalf("expected branch switched to preview, got %q", got)
-	}
-
-	// Switch back to main and introduce an uncommitted change; preview should fail safely with dirty_worktree.
-	runGitOrFail(t, env, repoDir, "checkout", "main")
-	if err := os.WriteFile(filepath.Join(repoDir, "index.html"), []byte("dirty\n"), 0o644); err != nil {
-		t.Fatalf("write dirty file: %v", err)
-	}
-
-	app2, stdout2, stderr2 := newIsolatedApp(env, repoDir, &spyBrowser{}, nil)
-	code = ExecuteCommand(NewRootCommand(app2), app2, []string{"preview", "--no-browser", "--json"})
-	if code == 0 {
-		t.Fatalf("expected failure on dirty worktree while on main, stdout=%q", stdout2.String())
-	}
-	if stderr2.Len() != 0 {
-		t.Errorf("expected empty stderr in --json mode, got %q", stderr2.String())
-	}
-	assertJSONError(t, stdout2.String(), "preview", "dirty_worktree", "Your website has unsaved local changes.",
-		"save, commit, or discard your local changes before switching branches")
 
 	// Non-git directory returns not_git_repo.
 	notRepo := t.TempDir()
 	app3, stdout3, _ := newIsolatedApp(env, notRepo, &spyBrowser{}, nil)
-	code = ExecuteCommand(NewRootCommand(app3), app3, []string{"preview", "--no-browser", "--json"})
+	code := ExecuteCommand(NewRootCommand(app3), app3, []string{"preview", "--no-browser", "--json"})
 	if code == 0 {
 		t.Fatalf("expected failure outside git repo")
 	}
@@ -1090,6 +1086,22 @@ func TestDoctorRemoteMainFailures(t *testing.T) {
 	checkFailure("--timeout", "--timeout", "1ns")
 }
 
+func TestOpenPreviewRejectSourceFlagsBeforeSetup(t *testing.T) {
+	dir := t.TempDir()
+	for _, cmd := range [][]string{{"open", "site"}, {"preview"}, {"switch", "v2"}} {
+		for _, flag := range []string{"--branch", "--tag", "--commit"} {
+			spy := &spyAuthService{}
+			app, stdout, stderr := newIsolatedApp(nil, dir, &spyBrowser{}, spy)
+			if ExecuteCommand(NewRootCommand(app), app, append(cmd, flag, "v2")) == 0 || len(spy.loginCalls) != 0 {
+				t.Fatalf("unexpected command execution: %v %s %s %s", cmd, flag, stdout, stderr)
+			}
+			if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+				t.Fatalf("unexpected files: %v %v", entries, err)
+			}
+		}
+	}
+}
+
 func TestOpenEmptyClone(t *testing.T) {
 	requireRealGitAndMise(t)
 	env := isolatedToolEnv(t, t.TempDir())
@@ -1098,7 +1110,7 @@ func TestOpenEmptyClone(t *testing.T) {
 	runGitOrFail(t, env, cwd, "init", "--bare", "--initial-branch=main", origin)
 	app, stdout, stderr := newIsolatedApp(env, cwd, nil, nil)
 	code := ExecuteCommand(NewRootCommand(app), app, []string{"open", origin, "--json"})
-	if code == 0 || !strings.Contains(stdout.String(), gitx.CodeUnbornHead) || !strings.Contains(stdout.String(), "developer") {
+	if code == 0 || !strings.Contains(stdout.String(), gitx.CodeUnbornHead) || !strings.Contains(stdout.String(), "pfly init") {
 		t.Fatalf("open exit=%d stdout=%s stderr=%s", code, stdout, stderr)
 	}
 	if branch := runGitOrFail(t, env, filepath.Join(cwd, "empty"), "symbolic-ref", "--short", "HEAD"); branch != "main" {

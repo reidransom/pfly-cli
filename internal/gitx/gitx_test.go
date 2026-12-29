@@ -107,7 +107,7 @@ func (g *testGitEnv) commitFile(repoDir, relPath, content, msg string) string {
 	return g.runGit(repoDir, "rev-parse", "HEAD")
 }
 
-func TestFreshCloneWithoutOriginPreviewCreatesLocalPreview(t *testing.T) {
+func TestFreshCloneKeepsDefaultCheckout(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	g := newTestGitEnv(t)
@@ -140,64 +140,9 @@ func TestFreshCloneWithoutOriginPreviewCreatesLocalPreview(t *testing.T) {
 		t.Fatalf("expected Cloned=true on fresh clone")
 	}
 
-	branchRes, err := g.client.EnsureWorkingBranch(ctx, cloneRes.Dir, "")
-	if err != nil {
-		t.Fatalf("EnsureWorkingBranch: %v", err)
-	}
-	if branchRes.Branch != "preview" || !branchRes.Switched || !branchRes.Created || branchRes.TrackedRemote {
-		t.Fatalf("unexpected branchRes: %+v", branchRes)
-	}
-
-	cur, err := g.client.CurrentBranch(ctx, cloneRes.Dir)
-	if err != nil || cur != "preview" {
-		t.Fatalf("CurrentBranch = %q, err=%v; want preview", cur, err)
-	}
-	if g.runGit(cloneRes.Dir, "rev-parse", "preview") != g.runGit(cloneRes.Dir, "rev-parse", "main") {
-		t.Fatalf("expected newly created preview to point to main")
-	}
-}
-
-func TestFreshCloneWithOriginPreviewTracksRemotePreview(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	g := newTestGitEnv(t)
-
-	bareDir := g.initBareRepo("expfly.git", "main", true)
-	cwd := t.TempDir()
-
-	target, err := ParseRepoTarget(bareDir, "")
-	if err != nil {
-		t.Fatalf("ParseRepoTarget: %v", err)
-	}
-	targetDir, err := g.client.ResolveTargetDir(ctx, target, "", cwd)
-	if err != nil {
-		t.Fatalf("ResolveTargetDir: %v", err)
-	}
-
-	cloneRes, err := g.client.CloneOrReuse(ctx, target.RepoURL, targetDir)
-	if err != nil {
-		t.Fatalf("CloneOrReuse: %v", err)
-	}
-
-	branchRes, err := g.client.EnsureWorkingBranch(ctx, cloneRes.Dir, "")
-	if err != nil {
-		t.Fatalf("EnsureWorkingBranch: %v", err)
-	}
-	if branchRes.Branch != "preview" || !branchRes.Switched || !branchRes.Created || !branchRes.TrackedRemote {
-		t.Fatalf("unexpected branchRes: %+v", branchRes)
-	}
-
-	upstream := g.runGit(cloneRes.Dir, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")
-	if upstream != "origin/preview" {
-		t.Fatalf("upstream = %q, want origin/preview", upstream)
-	}
-
-	data, err := os.ReadFile(filepath.Join(cloneRes.Dir, "index.html"))
-	if err != nil {
-		t.Fatalf("read index.html: %v", err)
-	}
-	if !strings.Contains(string(data), "Preview v1") {
-		t.Fatalf("index.html = %q, want Preview v1", string(data))
+	cur, err := g.client.PreviewBranch(ctx, cloneRes.Dir)
+	if err != nil || cur != "main" || g.runGit(cloneRes.Dir, "branch", "--format=%(refname)") != "refs/heads/main" {
+		t.Fatalf("unexpected checkout %q: %v", cur, err)
 	}
 }
 
@@ -311,309 +256,46 @@ func TestResolveTargetDirRules(t *testing.T) {
 	}
 }
 
-func TestReopenExistingWorkspaceStaysOnNonMainBranchWithEdits(t *testing.T) {
+func TestReopenPreservesCheckoutAndIndex(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	g := newTestGitEnv(t)
-
-	bareDir := g.initBareRepo("expfly.git", "main", false)
-	cwd := t.TempDir()
-	workDir := filepath.Join(cwd, "expfly")
-
-	if _, err := g.client.CloneOrReuse(ctx, bareDir, workDir); err != nil {
-		t.Fatalf("initial clone: %v", err)
+	bare := g.initBareRepo("site.git", "placeholder", true)
+	dir := filepath.Join(t.TempDir(), "checkout")
+	if _, err := g.client.CloneOrReuse(t.Context(), bare, dir); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := g.client.EnsureWorkingBranch(ctx, workDir, ""); err != nil {
-		t.Fatalf("initial EnsureWorkingBranch: %v", err)
-	}
-
-	// Add uncommitted edits (both modified tracked file and untracked draft) on preview.
-	editContent := "<h1>Draft on preview</h1>\n"
-	if err := os.WriteFile(filepath.Join(workDir, "index.html"), []byte(editContent), 0o644); err != nil {
-		t.Fatalf("write edit: %v", err)
-	}
-	draftPath := filepath.Join(workDir, "draft.md")
-	if err := os.WriteFile(draftPath, []byte("untracked draft\n"), 0o644); err != nil {
-		t.Fatalf("write draft: %v", err)
-	}
-
-	// Re-open matching repo: must reuse dir and stay on preview with edits intact.
-	reopenRes, err := g.client.CloneOrReuse(ctx, bareDir, workDir)
-	if err != nil {
-		t.Fatalf("reopen CloneOrReuse: %v", err)
-	}
-	if reopenRes.Cloned {
-		t.Fatalf("expected Cloned=false on reuse")
-	}
-
-	brRes, err := g.client.EnsureWorkingBranch(ctx, reopenRes.Dir, "")
-	if err != nil {
-		t.Fatalf("EnsureWorkingBranch on dirty preview: %v", err)
-	}
-	if brRes.Branch != "preview" || brRes.Switched {
-		t.Fatalf("expected to stay on preview, got %+v", brRes)
-	}
-
-	// Also test custom non-main branch ("holiday") with uncommitted edits.
-	g.runGit(workDir, "checkout", "-b", "holiday")
-	brRes, err = g.client.EnsureWorkingBranch(ctx, workDir, "")
-	if err != nil {
-		t.Fatalf("EnsureWorkingBranch on dirty holiday: %v", err)
-	}
-	if brRes.Branch != "holiday" || brRes.Switched {
-		t.Fatalf("expected to stay on holiday, got %+v", brRes)
-	}
-
-	// Explicitly requesting the same branch ("holiday") while dirty also stays without error.
-	brRes, err = g.client.EnsureWorkingBranch(ctx, workDir, "holiday")
-	if err != nil {
-		t.Fatalf("EnsureWorkingBranch explicit same branch on dirty holiday: %v", err)
-	}
-	if brRes.Branch != "holiday" || brRes.Switched {
-		t.Fatalf("expected to stay on holiday, got %+v", brRes)
-	}
-
-	// Verify edits were untouched.
-	gotIndex, err := os.ReadFile(filepath.Join(workDir, "index.html"))
-	if err != nil || string(gotIndex) != editContent {
-		t.Fatalf("index.html modified or unreadable: %q, err=%v", string(gotIndex), err)
-	}
-	if _, err := os.Stat(draftPath); err != nil {
-		t.Fatalf("untracked draft missing: %v", err)
-	}
-}
-
-func TestMainCleanWithStalePreviewFastForwardsCleanly(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	g := newTestGitEnv(t)
-
-	bareDir := g.initBareRepo("expfly.git", "main", false)
-	workDir := filepath.Join(t.TempDir(), "expfly")
-	if _, err := g.client.CloneOrReuse(ctx, bareDir, workDir); err != nil {
-		t.Fatalf("clone: %v", err)
-	}
-
-	// Create local preview at initial commit, then advance main by 2 commits.
-	g.runGit(workDir, "branch", "preview")
-	g.commitFile(workDir, "index.html", "<h1>Live v2</h1>\n", "Advance main v2")
-	mainSHA := g.commitFile(workDir, "index.html", "<h1>Live v3</h1>\n", "Advance main v3")
-
-	brRes, err := g.client.EnsureWorkingBranch(ctx, workDir, "")
-	if err != nil {
-		t.Fatalf("EnsureWorkingBranch: %v", err)
-	}
-	if brRes.Branch != "preview" || !brRes.Switched || brRes.Created || !brRes.FastForwarded {
-		t.Fatalf("unexpected branchRes: %+v", brRes)
-	}
-	if gotSHA := g.runGit(workDir, "rev-parse", "HEAD"); gotSHA != mainSHA {
-		t.Fatalf("HEAD = %s, want fast-forwarded main SHA %s", gotSHA, mainSHA)
-	}
-}
-
-func TestMainCleanWithDivergedPreviewKeepsDivergedCommits(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	g := newTestGitEnv(t)
-
-	bareDir := g.initBareRepo("expfly.git", "main", false)
-	workDir := filepath.Join(t.TempDir(), "expfly")
-	if _, err := g.client.CloneOrReuse(ctx, bareDir, workDir); err != nil {
-		t.Fatalf("clone: %v", err)
-	}
-
-	// Create local preview with a unique commit, then switch to main and commit there too.
-	g.runGit(workDir, "checkout", "-b", "preview")
-	previewSHA := g.commitFile(workDir, "preview-only.txt", "keep me\n", "Diverged preview work")
-	g.runGit(workDir, "checkout", "main")
-	g.commitFile(workDir, "main-only.txt", "live update\n", "Advance main")
-
-	brRes, err := g.client.EnsureWorkingBranch(ctx, workDir, "")
-	if err != nil {
-		t.Fatalf("EnsureWorkingBranch: %v", err)
-	}
-	if brRes.Branch != "preview" || !brRes.Switched || brRes.FastForwarded {
-		t.Fatalf("unexpected branchRes: %+v", brRes)
-	}
-	if gotSHA := g.runGit(workDir, "rev-parse", "HEAD"); gotSHA != previewSHA {
-		t.Fatalf("HEAD = %s, want untouched diverged preview SHA %s", gotSHA, previewSHA)
-	}
-	if _, err := os.Stat(filepath.Join(workDir, "preview-only.txt")); err != nil {
-		t.Fatalf("diverged preview file lost: %v", err)
-	}
-}
-
-func TestMainCleanWithPreviewAheadOfMainDoesNotModifyPreview(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	g := newTestGitEnv(t)
-
-	bareDir := g.initBareRepo("expfly.git", "main", false)
-	workDir := filepath.Join(t.TempDir(), "expfly")
-	if _, err := g.client.CloneOrReuse(ctx, bareDir, workDir); err != nil {
-		t.Fatalf("clone: %v", err)
-	}
-
-	g.runGit(workDir, "checkout", "-b", "preview")
-	previewSHA := g.commitFile(workDir, "ahead.txt", "ahead of main\n", "Preview ahead commit")
-	g.runGit(workDir, "checkout", "main")
-
-	brRes, err := g.client.EnsureWorkingBranch(ctx, workDir, "")
-	if err != nil {
-		t.Fatalf("EnsureWorkingBranch: %v", err)
-	}
-	if brRes.Branch != "preview" || !brRes.Switched || brRes.FastForwarded {
-		t.Fatalf("unexpected branchRes: %+v", brRes)
-	}
-	if gotSHA := g.runGit(workDir, "rev-parse", "HEAD"); gotSHA != previewSHA {
-		t.Fatalf("HEAD = %s, want preview SHA %s", gotSHA, previewSHA)
-	}
-}
-
-func TestMainDirtyWorktreeAndDetachedHeadFailSafelyWithoutMutations(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	g := newTestGitEnv(t)
-
-	t.Run("dirty tracked file on main", func(t *testing.T) {
-		t.Parallel()
-		bareDir := g.initBareRepo("expfly.git", "main", false)
-		workDir := filepath.Join(t.TempDir(), "expfly")
-		if _, err := g.client.CloneOrReuse(ctx, bareDir, workDir); err != nil {
-			t.Fatalf("clone: %v", err)
+	g.runGit(dir, "branch", "feature/new-header")
+	g.runGit(dir, "branch", "main")
+	g.runGit(dir, "tag", "placeholder")
+	for _, branch := range []string{"placeholder", "main", "feature/new-header", ""} {
+		if branch == "" {
+			g.runGit(dir, "switch", "--detach")
+		} else if branch != "placeholder" {
+			g.runGit(dir, "switch", branch)
 		}
-
-		dirtyText := "<h1>Dirty edit on main</h1>\n"
-		if err := os.WriteFile(filepath.Join(workDir, "index.html"), []byte(dirtyText), 0o644); err != nil {
-			t.Fatalf("write dirty file: %v", err)
+		path := filepath.Join(dir, "index.html")
+		if err := os.WriteFile(path, []byte("staged:"+branch), 0644); err != nil {
+			t.Fatal(err)
 		}
-
-		_, err := g.client.EnsureWorkingBranch(ctx, workDir, "")
-		if !errors.Is(err, ErrDirtyWorktree) {
-			t.Fatalf("expected ErrDirtyWorktree, got %v", err)
+		g.runGit(dir, "add", "index.html")
+		if err := os.WriteFile(path, []byte("edit:"+branch), 0644); err != nil {
+			t.Fatal(err)
 		}
-		var gErr *Error
-		if !errors.As(err, &gErr) || gErr.Code != CodeDirtyWorktree {
-			t.Fatalf("expected code %q, got %#v", CodeDirtyWorktree, err)
+		refs := g.runGit(dir, "show-ref", "--head")
+		for range 2 {
+			result, err := g.client.CloneOrReuse(t.Context(), bare, dir)
+			if err != nil || result.Cloned {
+				t.Fatalf("reopen: %+v %v", result, err)
+			}
+			got, err := g.client.PreviewBranch(t.Context(), dir)
+			if err != nil || got != branch || g.runGit(dir, "show-ref", "--head") != refs {
+				t.Fatalf("checkout %q became %q: %v", branch, got, err)
+			}
+			if data, err := os.ReadFile(path); err != nil || string(data) != "edit:"+branch ||
+				g.runGit(dir, "show", ":index.html") != "staged:"+branch {
+				t.Fatalf("checkout %q lost edits: %s %v", branch, data, err)
+			}
 		}
-
-		// Verify zero repo mutations: still on main, no preview branch created, edit intact.
-		if cur, _ := g.client.CurrentBranch(ctx, workDir); cur != "main" {
-			t.Fatalf("branch mutated to %q", cur)
-		}
-		exists, _ := g.client.refExists(ctx, workDir, "refs/heads/preview")
-		if exists {
-			t.Fatalf("preview branch should not have been created")
-		}
-		data, _ := os.ReadFile(filepath.Join(workDir, "index.html"))
-		if string(data) != dirtyText {
-			t.Fatalf("dirty file mutated: %q", string(data))
-		}
-	})
-
-	t.Run("untracked file on main", func(t *testing.T) {
-		t.Parallel()
-		bareDir := g.initBareRepo("expfly.git", "main", false)
-		workDir := filepath.Join(t.TempDir(), "expfly")
-		if _, err := g.client.CloneOrReuse(ctx, bareDir, workDir); err != nil {
-			t.Fatalf("clone: %v", err)
-		}
-
-		untracked := filepath.Join(workDir, "new-file.txt")
-		if err := os.WriteFile(untracked, []byte("untracked\n"), 0o644); err != nil {
-			t.Fatalf("write untracked: %v", err)
-		}
-
-		_, err := g.client.EnsureWorkingBranch(ctx, workDir, "")
-		if !errors.Is(err, ErrDirtyWorktree) {
-			t.Fatalf("expected ErrDirtyWorktree for untracked file, got %v", err)
-		}
-		if cur, _ := g.client.CurrentBranch(ctx, workDir); cur != "main" {
-			t.Fatalf("branch mutated to %q", cur)
-		}
-	})
-
-	t.Run("detached HEAD", func(t *testing.T) {
-		t.Parallel()
-		bareDir := g.initBareRepo("expfly.git", "main", false)
-		workDir := filepath.Join(t.TempDir(), "expfly")
-		if _, err := g.client.CloneOrReuse(ctx, bareDir, workDir); err != nil {
-			t.Fatalf("clone: %v", err)
-		}
-
-		headSHA := g.runGit(workDir, "rev-parse", "HEAD")
-		g.runGit(workDir, "checkout", "--detach", headSHA)
-
-		_, err := g.client.EnsureWorkingBranch(ctx, workDir, "")
-		if !errors.Is(err, ErrDetachedHead) {
-			t.Fatalf("expected ErrDetachedHead, got %v", err)
-		}
-		var gErr *Error
-		if !errors.As(err, &gErr) || gErr.Code != CodeDetachedHead {
-			t.Fatalf("expected code %q, got %#v", CodeDetachedHead, err)
-		}
-
-		// Verify still detached at the exact same SHA and no preview branch created.
-		if _, curErr := g.client.CurrentBranch(ctx, workDir); !errors.Is(curErr, ErrDetachedHead) {
-			t.Fatalf("expected repo to remain in detached HEAD, got err=%v", curErr)
-		}
-		if gotSHA := g.runGit(workDir, "rev-parse", "HEAD"); gotSHA != headSHA {
-			t.Fatalf("HEAD SHA changed from %s to %s", headSHA, gotSHA)
-		}
-		exists, _ := g.client.refExists(ctx, workDir, "refs/heads/preview")
-		if exists {
-			t.Fatalf("preview branch should not have been created")
-		}
-	})
-}
-
-func TestExplicitRequestedBranchSemantics(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	g := newTestGitEnv(t)
-
-	bareDir := g.initBareRepo("expfly.git", "main", false)
-	workDir := filepath.Join(t.TempDir(), "expfly")
-	if _, err := g.client.CloneOrReuse(ctx, bareDir, workDir); err != nil {
-		t.Fatalf("clone: %v", err)
-	}
-	mainSHA := g.runGit(workDir, "rev-parse", "main")
-
-	// Reject reserved or invalid branch names without mutating repo.
-	for _, bad := range []string{"main", "live", "feat/slash", "1bad", "bad-"} {
-		if _, err := g.client.EnsureWorkingBranch(ctx, workDir, bad); !errors.Is(err, ErrInvalidBranchName) {
-			t.Fatalf("EnsureWorkingBranch(%q) = %v, want ErrInvalidBranchName", bad, err)
-		}
-	}
-
-	// Create "holiday" from main and add a commit on holiday.
-	brRes, err := g.client.EnsureWorkingBranch(ctx, workDir, "holiday")
-	if err != nil {
-		t.Fatalf("EnsureWorkingBranch holiday: %v", err)
-	}
-	if brRes.Branch != "holiday" || !brRes.Switched || !brRes.Created {
-		t.Fatalf("unexpected branchRes: %+v", brRes)
-	}
-	g.commitFile(workDir, "holiday.txt", "snow\n", "Holiday edit")
-
-	// Switching from clean "holiday" to a new branch "summer" creates "summer" from main (not holiday).
-	brRes, err = g.client.EnsureWorkingBranch(ctx, workDir, "summer")
-	if err != nil {
-		t.Fatalf("EnsureWorkingBranch summer: %v", err)
-	}
-	if brRes.Branch != "summer" || !brRes.Switched || !brRes.Created {
-		t.Fatalf("unexpected branchRes: %+v", brRes)
-	}
-	if gotSHA := g.runGit(workDir, "rev-parse", "HEAD"); gotSHA != mainSHA {
-		t.Fatalf("summer branch SHA = %s, want main SHA %s", gotSHA, mainSHA)
-	}
-
-	// Dirty worktree blocks switching to another explicit branch.
-	if err := os.WriteFile(filepath.Join(workDir, "summer-draft.txt"), []byte("wip\n"), 0o644); err != nil {
-		t.Fatalf("write draft: %v", err)
-	}
-	if _, err := g.client.EnsureWorkingBranch(ctx, workDir, "holiday"); !errors.Is(err, ErrDirtyWorktree) {
-		t.Fatalf("expected ErrDirtyWorktree switching dirty summer->holiday, got %v", err)
 	}
 }
 
@@ -750,15 +432,6 @@ func TestHelpers(t *testing.T) {
 	defBranch, err := g.client.DefaultBranch(ctx, workDir)
 	if err != nil || defBranch != "master" {
 		t.Fatalf("DefaultBranch = %q, err=%v; want master", defBranch, err)
-	}
-
-	// EnsureWorkingBranch moves off non-main default branch ("master") to "preview".
-	brRes, err := g.client.EnsureWorkingBranch(ctx, workDir, "")
-	if err != nil {
-		t.Fatalf("EnsureWorkingBranch on master repo: %v", err)
-	}
-	if brRes.Branch != "preview" || brRes.DefaultBranch != "master" || !brRes.Switched {
-		t.Fatalf("unexpected branchRes: %+v", brRes)
 	}
 
 	// Removing origin/HEAD falls back to "main".

@@ -17,8 +17,6 @@ import (
 const (
 	// DefaultOrigin is the default r2ware origin used to expand bare site slugs.
 	DefaultOrigin = auth.DefaultOrigin
-	// DefaultWorkingBranch is the default non-main working branch created for local editing.
-	DefaultWorkingBranch = "preview"
 	// DefaultLiveBranch is the default live/production branch name when origin/HEAD is unset.
 	DefaultLiveBranch = "main"
 )

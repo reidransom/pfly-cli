@@ -18,26 +18,19 @@ type previewJSONOutput struct {
 
 func newPreviewCommand(app *App) *cobra.Command {
 	var (
-		dirFlag    string
-		branchFlag string
-		timeout    time.Duration
+		dirFlag string
+		timeout time.Duration
 	)
 
 	cmd := &cobra.Command{
 		Use:   "preview",
-		Short: "Start Local Preview for your website",
+		Short: "Start Local Preview for the current checkout, including local edits",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
 
 			if timeout <= 0 {
 				return NewError("invalid_timeout", "Timeout must be greater than zero.")
-			}
-
-			if branchFlag != "" {
-				if err := gitx.ValidateBranchName(branchFlag); err != nil {
-					return translateError(err, gitx.CodeInvalidBranchName, "Invalid working version name.")
-				}
 			}
 
 			bs := app.newBootstrapper()
@@ -66,9 +59,9 @@ func newPreviewCommand(app *App) *cobra.Command {
 				return translateError(err, gitx.CodeNotGitRepo, "This folder is not a website workspace.")
 			}
 
-			branchRes, err := gitClient.EnsureWorkingBranch(ctx, repoRoot, branchFlag)
+			branch, err := gitClient.PreviewBranch(ctx, repoRoot)
 			if err != nil {
-				return translateError(err, gitx.CodeGitCommand, "Could not prepare your working version.")
+				return translateError(err, gitx.CodeGitCommand, "Could not inspect your checkout.")
 			}
 
 			miseClient := misex.New(misex.Options{
@@ -96,7 +89,7 @@ func newPreviewCommand(app *App) *cobra.Command {
 			if app.Printer.IsJSON() {
 				return app.Printer.SuccessJSON("preview", previewJSONOutput{
 					Workspace:          repoRoot,
-					Branch:             branchRes.Branch,
+					Branch:             branch,
 					LocalPreviewURL:    previewRes.URL,
 					LiveWebsiteChanged: false,
 				})
@@ -113,7 +106,6 @@ func newPreviewCommand(app *App) *cobra.Command {
 
 	f := cmd.Flags()
 	f.StringVar(&dirFlag, "dir", "", "Path inside your website workspace")
-	f.StringVar(&branchFlag, "branch", "", "Working version name")
 	f.DurationVar(&timeout, "timeout", misex.DefaultTaskTimeout, "Maximum time to wait for Local Preview")
 
 	return cmd
