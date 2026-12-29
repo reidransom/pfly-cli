@@ -221,6 +221,22 @@ func TestStatusUnverifiedAccess(t *testing.T) {
 	}
 }
 
+func TestManagedDoctorReadsSelection(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	defer server.Close()
+	f := newDeployFixture(t, "client")
+	f.website = f.addFallback()
+	f.write("mise.toml", strings.ReplaceAll(managedConfig, "http://localhost:4000", server.URL))
+	f.git("commit", "-am", "Use fixture preview server")
+	f.git("push", "pfly", "HEAD:refs/heads/client")
+	code, out, diag := f.invoke("doctor", "--json", "--verbose")
+	var report doctorJSONOutput
+	if code != 0 || json.Unmarshal([]byte(out), &report) != nil || report.LocalPreviewURL != server.URL ||
+		!strings.Contains(out, "on pfly") || f.tokens == 0 || len(f.phases) != 0 {
+		t.Fatalf("managed doctor: %d %s %s", code, out, diag)
+	}
+}
+
 func TestStatusInvalidUpload(t *testing.T) {
 	f := newHostingFixture(t, "draft")
 	for _, id := range []string{"", "invalid", strings.ToUpper(statusUpload), strings.Replace(statusUpload, "-4", "-3", 1), statusUpload + " "} {

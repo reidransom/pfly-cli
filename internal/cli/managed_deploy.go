@@ -16,6 +16,13 @@ func (w *lockedWorkspace) syncForDeploy(ctx context.Context, r *deploymentReport
 		return err
 	}
 	var err error
+	// Check the original workspace too, not just the temporary build root.
+	// Neither a push hook nor a later website task may substitute the client.
+	if w.contract.Managed {
+		if err := w.mise.PinTakeoff(w.root); err != nil {
+			return WrapError("takeoff_unavailable", "Install a trusted Takeoff executable outside the website before deploying.", err)
+		}
+	}
 	r.Push, err = w.git.SyncCheckout(ctx, w.root, s)
 	if err == nil {
 		return w.verifyContract()
@@ -59,9 +66,6 @@ func (w *lockedWorkspace) deploy(ctx context.Context, r *deploymentReport, s git
 		if err := w.checkBuildContract(root); err != nil {
 			return err
 		}
-		if err := w.mise.PrepareWorkspace(ctx, root); err != nil {
-			return err
-		}
 		client, err := w.hostingClient(ctx, s)
 		if err != nil {
 			return err
@@ -75,6 +79,9 @@ func (w *lockedWorkspace) deploy(ctx context.Context, r *deploymentReport, s git
 			return err
 		}
 		phase.Token = ""
+		if err := w.mise.PrepareWorkspace(ctx, root); err != nil {
+			return err
+		}
 		if err := w.checkBuildContract(root); err != nil {
 			return err
 		}
@@ -82,9 +89,6 @@ func (w *lockedWorkspace) deploy(ctx context.Context, r *deploymentReport, s git
 			return err
 		}
 		if err := w.mise.RunBuild(ctx, root, phase); err != nil {
-			return err
-		}
-		if err := w.checkBuildContract(root); err != nil {
 			return err
 		}
 		client, err = w.hostingClient(ctx, s)
@@ -128,7 +132,10 @@ func (w *lockedWorkspace) deploy(ctx context.Context, r *deploymentReport, s git
 			final.ManifestID = firstNonEmpty(final.ManifestID, result.ManifestID)
 		}
 		result = final
-		return err
+		if err != nil {
+			return err
+		}
+		return w.confirmSelection(ctx, r, s, dest, phase.UploadID)
 	})
 	r.recordDeploy(result, err)
 	if err != nil && !finalizing && !errors.Is(err, misex.ErrDeployUnverified) {
@@ -163,6 +170,23 @@ func (w *lockedWorkspace) checkBuildContract(root string) error {
 		return approvalStale()
 	}
 	return w.verifyContract()
+}
+
+// A successful transfer is not proof of what is serving. Read one coherent
+// snapshot and never attach a competing or rolled-back release to our upload.
+func (w *lockedWorkspace) confirmSelection(ctx context.Context, r *deploymentReport, s gitx.Snapshot, dest hosting.Selection, uploadID string) error {
+	client, err := w.hostingClient(ctx, s)
+	if err != nil {
+		return err
+	}
+	selected, err := client.Selection(ctx, dest.Branch)
+	if err != nil || !sameDestination(dest, selected) || selected.Generation != dest.Generation+1 ||
+		selected.UploadID != uploadID || selected.ReleaseID == nil || selected.Source == nil ||
+		selected.Source.Commit != s.Revision || selected.Source.SourceBranch != s.Branch {
+		return NewError(misex.CodeDeployUnverified, "Could not verify that this upload is the selected website release.")
+	}
+	r.Name, r.Generation, r.ReleaseID, r.Source = selected.Name, &selected.Generation, selected.ReleaseID, selected.Source
+	return nil
 }
 
 func sameDestination(a, b hosting.Selection) bool {

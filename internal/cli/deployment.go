@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/reidransom/pfly-cli/internal/gitx"
+	"github.com/reidransom/pfly-cli/internal/hosting"
 	"github.com/reidransom/pfly-cli/internal/misex"
 	"github.com/reidransom/pfly-cli/internal/output"
 )
@@ -13,12 +14,16 @@ type deploymentReport struct {
 	UploadID           string              `json:"upload_id,omitempty"`
 	OperationID        string              `json:"operation_id,omitempty"`
 	ManifestID         string              `json:"manifest_id,omitempty"`
-	Branch             string              `json:"branch"`
+	Name               string              `json:"name,omitempty"`
+	Generation         *int64              `json:"generation,omitempty"`
+	ReleaseID          *int64              `json:"release_id,omitempty"`
+	Source             *hosting.Source     `json:"source,omitempty"`
+	Branch             string              `json:"branch,omitempty"`
 	Revision           string              `json:"revision"`
 	CommitCreated      bool                `json:"commit_created"`
 	Push               string              `json:"push"`
 	Deploy             string              `json:"deploy"`
-	WorkspaceBranch    string              `json:"workspace_branch"`
+	WorkspaceBranch    string              `json:"workspace_branch,omitempty"`
 	URL                string              `json:"url,omitempty"`
 	LiveWebsiteChanged *bool               `json:"live_website_changed"`
 	Recovery           string              `json:"recovery,omitempty"`
@@ -42,6 +47,9 @@ func (w *lockedWorkspace) prepareDeploy(ctx context.Context) error {
 }
 
 func (r *deploymentReport) recordSaveFailure(err error, action string) {
+	if errors.Is(err, gitx.ErrDirtyWorktree) {
+		r.Recovery = "Use Git to review and commit the intended changes separately before continuing."
+	}
 	if errors.Is(err, gitx.ErrGitCommand) {
 		r.Recovery = "Review the changes in your workspace and resolve the reported problem before " + action + " again."
 		r.humanRecovery = "Review the changes in your workspace and try again with --verbose for troubleshooting details."
@@ -158,6 +166,12 @@ func (r deploymentReport) render(p *output.Printer, command string, err error) e
 		} else {
 			p.Line("Your Live Website has been published.")
 			p.Line(r.URL)
+		}
+		if r.ReleaseID != nil {
+			if r.Name != "" {
+				p.Linef("Shared Preview name: %s", r.Name)
+			}
+			p.Line(releaseSummary(*r.Generation, r.ReleaseID, r.Source))
 		}
 	case "not_attempted":
 		if r.Push != gitx.PushNotAttempted {

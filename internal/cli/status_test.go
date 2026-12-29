@@ -282,7 +282,9 @@ func TestStatusIndependentSections(t *testing.T) {
 func TestStatusUnavailableToolsAndDetachedWorkspace(t *testing.T) {
 	requireRealGitAndMise(t)
 	home := t.TempDir()
-	env := execx.MergeEnv(isolatedToolEnv(t, home), "MISE_YES=true", "MISE_TASK_RUN_AUTO_INSTALL=true")
+	// Plain tool/task declarations no longer require trust in recent mise.
+	// Use explicit config trust to exercise refusal and a later trusted read.
+	env := execx.MergeEnv(isolatedToolEnv(t, home), "MISE_PARANOID=true", "MISE_YES=true", "MISE_TASK_RUN_AUTO_INSTALL=true")
 	repo := createLocalFixtureRepo(t, env, "[tools]\nnode = '22.1.0'\n"+statusConfig)
 	if err := os.WriteFile(filepath.Join(repo, "edit"), []byte("new"), 0644); err != nil {
 		t.Fatal(err)

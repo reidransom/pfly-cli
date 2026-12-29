@@ -17,7 +17,9 @@ import (
 )
 
 type deployFixture struct {
-	recorded *hosting.Source
+	upload    string
+	transfers int
+	recorded  *hosting.Source
 	*hostingFixture
 	live, preview hosting.Selection
 	phases        []string
@@ -65,7 +67,7 @@ func (f *deployFixture) handle(w http.ResponseWriter, r *http.Request) {
 			UploadID            string  `json:"upload_id"`
 			SourceBranch        *string `json:"source_branch"`
 		}
-		if r.Method != "POST" || json.NewDecoder(r.Body).Decode(&data) != nil || data.UploadID != statusUpload || data.Commit != f.git("rev-parse", "HEAD") {
+		if r.Method != "POST" || json.NewDecoder(r.Body).Decode(&data) != nil || data.UploadID != f.upload || data.Commit != f.git("rev-parse", "HEAD") {
 			f.t.Fatalf("incorrect source write %+v", data)
 		}
 		dest := f.live
@@ -84,7 +86,7 @@ func (f *deployFixture) handle(w http.ResponseWriter, r *http.Request) {
 			f.t.Fatalf("incorrect source branch %+v", data)
 		}
 		f.recorded = &hosting.Source{Commit: data.Commit, SourceBranch: branch}
-		id := statusUpload
+		id := f.upload
 		if f.mode == "mismatch" {
 			id = statusOperation
 		}
@@ -109,29 +111,41 @@ func (f *deployFixture) transfer(s execx.Spec) execx.Result {
 		return execx.Result{Stdout: `{"cdn_url":"https://cdn.example.org/assets/"}`}
 	case slices.Contains(s.Args, "upload"):
 		f.phases = append(f.phases, "upload")
+		f.transfers++
+		f.upload = statusUpload
+		if f.transfers > 1 {
+			f.upload = fmt.Sprintf("ca69c16d-5877-4531-842c-%012d", f.transfers)
+		}
+		f.recorded = nil
 		if f.mode == "stale" {
 			dest.Generation++
 		}
 		if f.mode == "changed" {
 			f.write("later", "unexpected edit")
 		}
-		return execx.Result{Stdout: `{"upload_id":"` + statusUpload + `"}`}
+		return execx.Result{Stdout: `{"upload_id":"` + f.upload + `"}`}
 	case slices.Contains(s.Args, "finalize"):
 		f.phases = append(f.phases, "finalize")
 		if f.recorded == nil {
 			f.t.Fatal("finalized without evidence")
 		}
-		if !slices.Contains(s.Args, statusUpload) {
+		if !slices.Contains(s.Args, f.upload) {
 			f.t.Fatalf("lost original upload %s", s.Args)
 		}
 		if f.mode == "lost" {
 			return execx.Result{Stdout: "truncated"}
 		}
+		dest.Generation++
+		id := dest.Generation + 100
+		dest.ReleaseID, dest.UploadID, dest.Source = &id, f.upload, f.recorded
+		if f.mode == "superseded" {
+			dest.UploadID = statusOperation
+		}
 		env := "preview"
 		if dest == &f.live {
 			env = "live"
 		}
-		return execx.Result{Stdout: fmt.Sprintf(`{"branch":%q,"environment":%q,"url":%q,"upload_id":%q,"operation_id":%q,"manifest_id":%q}`, dest.Branch, env, dest.URL, statusUpload, statusOperation, strings.Repeat("b", 64))}
+		return execx.Result{Stdout: fmt.Sprintf(`{"branch":%q,"environment":%q,"url":%q,"upload_id":%q,"operation_id":%q,"manifest_id":%q}`, dest.Branch, env, dest.URL, f.upload, statusOperation, strings.Repeat("b", 64))}
 	default:
 		f.t.Fatalf("unexpected transfer %s", s.Args)
 		return execx.Result{}
@@ -210,6 +224,74 @@ func TestManagedSourceBinding(t *testing.T) {
 				t.Fatal("pushed detached revision")
 			}
 		})
+	}
+}
+
+func TestReportSelectedRelease(t *testing.T) {
+	f := newDeployFixture(t, "v2")
+	code, shared := f.command("share", "--name", "client")
+	if code != 0 || shared.Name != "client" || shared.Source == nil || shared.Source.SourceBranch != "v2" || shared.Source.Commit != shared.Revision || *shared.ReleaseID != 101 || *shared.Generation != 1 {
+		t.Fatalf("incorrect share identity %+v %+v", shared, shared.Error)
+	}
+	// A separate checkout sees the original release after a later push.
+	f.git("commit", "--allow-empty", "-m", "Later work")
+	f.git("push", "origin", "HEAD:refs/heads/v2")
+	other := newHostingFixture(t, "unrelated")
+	other.serve = f.handle
+	status := other.status("--name", "client")
+	if s := status.SharedPreview; s == nil || s.Source == nil || *s.Source != *shared.Source || s.URL != shared.URL || *s.ReleaseID != *shared.ReleaseID || s.UploadID != shared.UploadID {
+		t.Fatalf("incorrect selection %+v", s)
+	}
+	code, out, diag := other.invoke("status", "--name", "client")
+	if code != 0 || !strings.Contains(out, "client (shared) "+shared.URL) || !strings.Contains(out, "Release 101 (generation 1)") || !strings.Contains(out, shared.Revision+" from v2") {
+		t.Fatalf("human status %s %s", out, diag)
+	}
+	f.git("switch", "--detach", shared.Revision)
+	_, review := f.command("publish")
+	if review.Plan == nil {
+		t.Fatalf("review %+v", review.Error)
+	}
+	code, live := f.command("publish", "--confirm")
+	if code != 0 || live.Source == nil || live.Source.SourceBranch != "" || live.Source.Commit != shared.Revision || live.Name != "" || *live.ReleaseID != 101 {
+		t.Fatalf("incorrect detached live source %+v %+v", live, live.Error)
+	}
+	f.preview.Generation++
+	id := int64(31)
+	f.preview.ReleaseID, f.preview.Source, f.preview.UploadID = &id, nil, ""
+	status = other.status("--name", "client")
+	if status.SharedPreview.Source != nil || *status.SharedPreview.ReleaseID != id || status.SharedPreview.UploadID != "" || *status.LiveWebsite.Source != *live.Source {
+		t.Fatalf("incorrect rollback status %+v", status)
+	}
+	code, out, diag = other.invoke("status", "--name", "client")
+	if code != 0 || !strings.Contains(out, "Release 31 (generation 2)") || strings.Count(out, shared.Revision) != 1 || strings.Contains(out, "from v2") {
+		t.Fatalf("invented source %s %s", out, diag)
+	}
+}
+
+func TestReportManagedHuman(t *testing.T) {
+	f := newDeployFixture(t, "feature/redesign")
+	code, out, diag := f.invoke("share", "--name", "client")
+	if code != 0 || !strings.Contains(out, "Shared Preview name: client") || !strings.Contains(out, f.preview.URL) ||
+		!strings.Contains(out, "Release 101 (generation 1)") || !strings.Contains(out, f.git("rev-parse", "HEAD")+" from feature/redesign") {
+		t.Fatalf("incorrect human result %s %s", out, diag)
+	}
+	f.git("switch", "--detach")
+	if _, review := f.command("publish"); review.Plan == nil {
+		t.Fatalf("missing review %+v", review.Error)
+	}
+	code, out, diag = f.invoke("publish", "--confirm")
+	if code != 0 || !strings.Contains(out, f.live.URL) || !strings.Contains(out, "Release 101 (generation 1)") ||
+		!strings.Contains(out, f.git("rev-parse", "HEAD")) || strings.Contains(out, "feature/redesign") {
+		t.Fatalf("incorrect human result %s %s", out, diag)
+	}
+}
+
+func TestReportSupersededUpload(t *testing.T) {
+	f := newDeployFixture(t, "client")
+	f.mode = "superseded"
+	code, got := f.command("share")
+	if code == 0 || got.Deploy != "unverified" || got.UploadID != statusUpload || got.ReleaseID != nil || got.Source != nil || got.URL != "" || !strings.Contains(got.Recovery, statusUpload) {
+		t.Fatalf("mixed release identities %+v", got)
 	}
 }
 

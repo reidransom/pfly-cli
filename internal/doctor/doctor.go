@@ -176,13 +176,13 @@ func (d *Doctor) Run(ctx context.Context, repoDir string, timeout time.Duration)
 		addCheck(Check{
 			Name:    CheckRequiredTasks,
 			Message: errorSummary(contractErr, "Could not validate the website tasks."),
-			Hint:    "Define [tasks.preview], [tasks.local-status] and [tasks.remote-status] in root mise.toml. Use [tasks.deploy] for a generic provider or PFLY_REPOSITORY and all four deploy phases for a managed website.",
+			Hint:    "Define [tasks.preview], [tasks.local-status] and [tasks.remote-status] in root mise.toml. Add [tasks.deploy] for a generic provider. For a managed website, replace remote-status and deploy with PFLY_REPOSITORY, [tasks.deploy-build] and a matching project.toml.",
 		})
 		return report
 	}
 	message := "Required tasks (preview, local-status, remote-status, deploy) are defined."
 	if contract.Managed {
-		message = "PFLY_REPOSITORY and all seven tasks (preview, local-status, remote-status, deploy-prepare, deploy-build, deploy-upload, deploy-finalize) are defined."
+		message = "PFLY_REPOSITORY, project.toml and the preview, local-status and deploy-build tasks are configured."
 	}
 	addCheck(Check{Name: CheckRequiredTasks, Passed: true, Message: message})
 
@@ -268,11 +268,15 @@ func (d *Doctor) Run(ctx context.Context, repoDir string, timeout time.Duration)
 		remoteRes, remoteErr = d.remoteStatus(ctx, repoRoot, snapshot, contract, timeout)
 	}
 	if remoteErr != nil {
+		hint := `Ensure [tasks.remote-status] exits 0, sends logs to stderr, and prints valid JSON {"shared_preview": ..., "live_website": ...} to stdout.`
+		if contract.Managed {
+			hint = "Check your website remote and run pfly login to inspect hosted selections."
+		}
 		addCheck(Check{
 			Name:    CheckTaskRemoteStatus,
 			Passed:  false,
-			Message: errorSummary(remoteErr, "Remote status task failed."),
-			Hint:    `Ensure [tasks.remote-status] exits 0, sends logs to stderr, and prints valid JSON {"shared_preview": ..., "live_website": ...} to stdout.`,
+			Message: errorSummary(remoteErr, "Could not inspect hosted website status."),
+			Hint:    hint,
 		})
 	} else {
 		addCheck(Check{
@@ -331,10 +335,14 @@ func summarizeRemoteStatus(res misex.RemoteStatusResult) string {
 	if !res.LiveWebsite.Degraded() && *res.LiveWebsite.Deployed {
 		parts = append(parts, "live_website")
 	}
-	message := "Remote status task returned valid JSON."
-	if len(parts) > 0 {
-		message = fmt.Sprintf("Remote status task returned valid JSON (%s deployed).", strings.Join(parts, ", "))
+	message := "Remote status task returned valid JSON"
+	if res.LiveWebsite != nil && res.LiveWebsite.Generation != nil {
+		message = "Read the current hosting selections"
 	}
+	if len(parts) > 0 {
+		message += fmt.Sprintf(" (%s deployed)", strings.Join(parts, ", "))
+	}
+	message += "."
 	if len(res.Warnings) > 0 {
 		message += " " + strings.Join(res.Warnings, " ")
 	}

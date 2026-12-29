@@ -12,6 +12,7 @@ import (
 	"github.com/reidransom/pfly-cli/internal/auth"
 	"github.com/reidransom/pfly-cli/internal/execx"
 	"github.com/reidransom/pfly-cli/internal/gitx"
+	"github.com/reidransom/pfly-cli/internal/hosting"
 	"github.com/reidransom/pfly-cli/internal/misex"
 	"github.com/reidransom/pfly-cli/internal/output"
 )
@@ -171,10 +172,21 @@ func (a *App) inspectStatus(ctx context.Context, start, name, uploadID string, t
 	if uploadID != "" && !contract.Managed {
 		return nil, NewError("upload_unsupported", "Only a managed website can check an upload with --upload.")
 	}
-	if name != "" && !contract.Managed {
-		return nil, NewError("name_unsupported", "Only a managed website can check a preview with --name.")
+	if name != "" {
+		if !contract.Managed {
+			return nil, NewError("name_unsupported", "Only a managed website can check a preview with --name.")
+		}
+		target, err := gitx.ParseRepoTarget(contract.Repository, "")
+		if err != nil || !hosting.ValidPreviewName(target.Slug, name) {
+			return nil, invalidPreviewName()
+		}
 	}
 	m := misex.New(misex.Options{Runner: a.Runner, Printer: a.Printer, MisePath: tools.MisePath, Env: env})
+	// Pin the inspector before any project tasks run. An unavailable client
+	// only makes the original outcome unknown; local and Dash reads still work.
+	if uploadID != "" && m.PinTakeoff(root) != nil {
+		uploadID = ""
+	}
 	if tools.MisePath == "" {
 		r.warn("local_preview", "mise_missing", "The tool needed to check Local Preview is missing.")
 		if !contract.Managed {
@@ -330,5 +342,22 @@ func hostedStatus(s *misex.RemoteEnvironmentStatus, action string) string {
 			status = "not " + action
 		}
 	}
-	return strings.TrimSpace(fmt.Sprintf("%s (%s) %s", firstNonEmpty(s.Branch, "version unknown"), status, s.URL))
+	if s.Generation == nil {
+		return strings.TrimSpace(fmt.Sprintf("%s (%s) %s", firstNonEmpty(s.Branch, "version unknown"), status, s.URL))
+	}
+	return strings.TrimSpace(fmt.Sprintf("%s (%s) %s — %s", s.Name, status, s.URL, releaseSummary(*s.Generation, s.ReleaseID, s.Source)))
+}
+
+func releaseSummary(generation int64, releaseID *int64, source *hosting.Source) string {
+	if releaseID == nil {
+		return fmt.Sprintf("Generation %d", generation)
+	}
+	summary := fmt.Sprintf("Release %d (generation %d)", *releaseID, generation)
+	if source != nil {
+		summary += " · " + source.Commit
+		if source.SourceBranch != "" {
+			summary += " from " + source.SourceBranch
+		}
+	}
+	return summary
 }

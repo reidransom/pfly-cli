@@ -58,9 +58,6 @@ func (a *App) remoteStatus(ctx context.Context, g *gitx.Client, m *misex.Client,
 	if name == "" && hosting.ValidPreviewName(client.Site, snapshot.Branch) {
 		name = snapshot.Branch
 	}
-	if name != "" && !hosting.ValidPreviewName(client.Site, name) {
-		return result, NewError("invalid_preview_name", "Choose a valid Shared Preview name with --name.")
-	}
 	live, liveErr := client.Selection(lookup, gitx.DefaultLiveBranch)
 	if liveErr == nil {
 		result.LiveWebsite = selectedStatus(live)
