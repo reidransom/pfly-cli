@@ -256,7 +256,7 @@ func assertNoSecrets(t *testing.T, label, text string, forbiddenLiterals ...stri
 	}
 }
 
-func mockCredentialHelperScript(traceFile, whoamiName, whoamiEmail, whoamiScope, secretPassword string) string {
+func mockCredentialHelperScript(traceFile, whoamiName, whoamiEmail, secretPassword string) string {
 	return fmt.Sprintf(`#!/bin/sh
 set -eu
 echo "helper $*" >> %q
@@ -268,7 +268,7 @@ case "${1:-}" in
     echo '{"signed_in":true}'
     ;;
   whoami)
-    printf '{"origin":"https://r2ware.dev","name":%q,"email":%q,"scope":%q}\n'
+    printf '{"origin":"https://r2ware.dev","name":%q,"email":%q}\n'
     ;;
   sign-out)
     exit 0
@@ -278,7 +278,7 @@ case "${1:-}" in
     exit 1
     ;;
 esac
-`, traceFile, secretPassword, whoamiName, whoamiEmail, whoamiScope)
+`, traceFile, secretPassword, whoamiName, whoamiEmail)
 }
 
 // startMockMiseInstallerServer serves an offline shell installer script over local HTTP
@@ -397,7 +397,7 @@ func TestE2E_CleanEnvironmentBootstrap(t *testing.T) {
 	traceFile := filepath.Join(t.TempDir(), "bootstrap-trace.log")
 
 	secretPassword := "r2g_clean_env_secret_token_987"
-	helperScript := mockCredentialHelperScript(traceFile, "Ada Lovelace", "ada@example.com", "preview", secretPassword)
+	helperScript := mockCredentialHelperScript(traceFile, "Ada Lovelace", "ada@example.com", secretPassword)
 	installerSrv, installerHits := startMockMiseInstallerServer(t, realGit, realMise, traceFile, helperScript)
 
 	env := isolatedEnv(t, homeDir, minimalBin,
@@ -506,14 +506,13 @@ func TestE2E_CleanEnvironmentBootstrap(t *testing.T) {
 		Accounts map[string]struct {
 			Name  string `json:"name"`
 			Email string `json:"email"`
-			Scope string `json:"scope"`
 		} `json:"accounts"`
 	}
 	if err := json.Unmarshal(authRaw, &authDoc); err != nil {
 		t.Fatalf("parse auth.json: %v\nraw: %s", err, string(authRaw))
 	}
 	acct := authDoc.Accounts["https://r2ware.dev"]
-	if authDoc.Version != 1 || acct.Name != "Ada Lovelace" || acct.Email != "ada@example.com" || acct.Scope != "preview" {
+	if authDoc.Version != 2 || acct.Name != "Ada Lovelace" || acct.Email != "ada@example.com" || bytes.Contains(authRaw, []byte(`"scope"`)) {
 		t.Fatalf("unexpected auth.json contents: %+v", authDoc)
 	}
 
@@ -523,7 +522,6 @@ func TestE2E_CleanEnvironmentBootstrap(t *testing.T) {
 		"✓ Connecting to your account",
 		"Signed in to https://r2ware.dev.",
 		"Account: Ada Lovelace <ada@example.com>",
-		"Access: Shared Preview (Live Website protected)",
 	} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("login stdout missing %q:\n%s", want, stdout)
@@ -613,7 +611,7 @@ func TestE2E_IdempotencyLoginOpenPreview(t *testing.T) {
 	}
 
 	traceFile := filepath.Join(t.TempDir(), "idempotency-trace.log")
-	helperScript := mockCredentialHelperScript(traceFile, "Grace Hopper", "grace@example.com", "publish", "r2g_idempotency_secret_555")
+	helperScript := mockCredentialHelperScript(traceFile, "Grace Hopper", "grace@example.com", "r2g_idempotency_secret_555")
 	if err := os.WriteFile(filepath.Join(shimsDir, "git-credential-r2ware"), []byte(helperScript), 0o755); err != nil {
 		t.Fatalf("write mock helper: %v", err)
 	}
@@ -1152,7 +1150,7 @@ case "${1:-}" in
     echo '{"signed_in":true}'
     ;;
   whoami)
-    printf '{"origin":"https://r2ware.dev","name":"Linus Dev","email":"linus@example.com","scope":"preview"}\n'
+    printf '{"origin":"https://r2ware.dev","name":"Linus Dev","email":"linus@example.com"}\n'
     ;;
   sign-out)
     if [ "${E2E_AUTH_MODE:-ok}" = "fail" ]; then
