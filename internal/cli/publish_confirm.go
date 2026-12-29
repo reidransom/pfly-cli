@@ -17,20 +17,28 @@ func (a *App) confirmPublish(ctx context.Context, p *publishPlan) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	a.Printer.Verbosef("Publish review: revision=%s base=%s target=%s", p.Revision, p.BaseRevision, p.TargetURL)
+	a.Printer.Verbosef("Publish review: revision=%s target=%s", p.Revision, p.TargetURL)
 	if !a.Printer.IsJSON() {
-		revision := shortRevision(p.Revision)
-		if p.Subject != "" {
-			quoted := strconv.Quote(output.Redact(p.Subject))
-			revision += " — " + quoted[1:len(quoted)-1]
+		branch := firstNonEmpty(p.SourceBranch, "detached HEAD")
+		remote := p.Remote
+		if p.Repository != "" {
+			remote += " (" + p.Repository + ")"
+		}
+		target := p.TargetURL
+		if p.Generation != nil {
+			target += fmt.Sprintf(" (site %s, generation %d)", p.Site, *p.Generation)
 		}
 		a.Printer.Notice(fmt.Sprintf(`Ready to publish your website.
 
 Working version: %s
 Revision: %s
+Subject: %s
+Changed files:
+%s
+Website remote: %s
 Live Website: %s
 
-These changes will become publicly visible.`, p.SourceBranch, revision, p.TargetURL))
+These changes will become publicly visible.`, branch, p.Revision, strconv.Quote(output.Redact(p.Subject)), firstNonEmpty(p.Summary, "None"), remote, target))
 	}
 	in, ok := a.Stdin.(*os.File)
 	if a.Printer.IsJSON() || !ok || !term.IsTerminal(int(in.Fd())) {

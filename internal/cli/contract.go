@@ -73,12 +73,11 @@ func (w *lockedWorkspace) verifyContract() error {
 
 func (w *lockedWorkspace) checkReview(ctx context.Context, pending *pendingPublish) error {
 	snapshot, err := w.snapshot(ctx)
-	// The same assertion must still resolve uniquely to the reviewed remote,
-	// including when only the two remote names were swapped.
-	if pending.ContractFingerprint == w.contract.Fingerprint {
-		err = checkRemoteSelection(pending.Remote, snapshot, err)
+	if err != nil || snapshot.Remote != pending.Plan.Remote ||
+		snapshot.Revision != pending.Plan.Revision || snapshot.Branch != pending.Plan.SourceBranch {
+		return approvalStale()
 	}
-	if err != nil {
+	if err := snapshot.RequireCheckout(true); err != nil {
 		return err
 	}
 	destination, _, err := w.bind(ctx, snapshot)

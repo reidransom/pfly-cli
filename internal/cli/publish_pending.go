@@ -14,21 +14,17 @@ import (
 const pendingPublishLifetime = 30 * time.Minute
 
 type pendingPublish struct {
-	Plan                publishPlan `json:"plan"`
-	Remote              string      `json:"remote"`
-	ContractFingerprint string      `json:"contract_fingerprint"`
-	Fingerprint         string      `json:"fingerprint"`
-	ExpiresAt           time.Time   `json:"expires_at"`
+	Plan        publishPlan `json:"plan"`
+	Fingerprint string      `json:"fingerprint"`
+	ExpiresAt   time.Time   `json:"expires_at"`
 }
 
 // Store a digest of the repository URLs so credentials in Git configuration
 // never get copied into the pending plan.
 func (p *publishPlan) fingerprint() string {
-	data, _ := json.Marshal([]string{
-		"pfly-publish-v2", p.source.Remote, p.source.Origin, p.destination, p.SourceBranch,
-		p.Revision, p.BaseRevision, p.TargetBranch, p.TargetURL,
-		p.contract.Repository, p.contract.Fingerprint,
-	})
+	// Cover every displayed field, including the summary, plus the exact
+	// effective URL and local build contract (never serialized to disk).
+	data, _ := json.Marshal([]any{"pfly-publish-v3", p, p.source.Origin, p.destination, p.contract.Fingerprint})
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
 }
@@ -60,7 +56,7 @@ func (w *lockedWorkspace) savePendingPublish(ctx context.Context, p *publishPlan
 	}
 	defer os.Remove(f.Name())
 	pending := pendingPublish{
-		Plan: *p, Remote: p.source.Remote, ContractFingerprint: p.contract.Fingerprint,
+		Plan:        *p,
 		Fingerprint: p.fingerprint(), ExpiresAt: time.Now().Add(pendingPublishLifetime),
 	}
 	writeErr := json.NewEncoder(f).Encode(pending)

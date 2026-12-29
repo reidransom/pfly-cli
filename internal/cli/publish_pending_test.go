@@ -10,7 +10,7 @@ import (
 )
 
 func TestPendingPublish(t *testing.T) {
-	for _, change := range []string{"none", "destination", "base", "expired"} {
+	for _, change := range []string{"none", "destination", "branch", "head", "remote", "expired", "summary"} {
 		t.Run(change, func(t *testing.T) {
 			t.Parallel()
 			f, a, w := reviewFixture(t)
@@ -26,9 +26,13 @@ func TestPendingPublish(t *testing.T) {
 			switch change {
 			case "destination":
 				f.write(f.log+".status", strings.Replace(reviewStatus, "LIVE", "elsewhere", 1))
-			case "base":
-				f.git("push", "origin", "HEAD:refs/heads/main")
-			case "expired":
+			case "branch":
+				f.git("switch", "-c", "another")
+			case "head":
+				f.git("commit", "--allow-empty", "-m", "changed")
+			case "remote":
+				f.git("remote", "set-url", "origin", filepath.Join(t.TempDir(), "elsewhere"))
+			case "expired", "summary":
 				data, err := os.ReadFile(path)
 				if err != nil {
 					t.Fatal(err)
@@ -37,7 +41,11 @@ func TestPendingPublish(t *testing.T) {
 				if err := json.Unmarshal(data, &pending); err != nil {
 					t.Fatal(err)
 				}
-				pending.ExpiresAt = time.Now().Add(-time.Minute)
+				if change == "expired" {
+					pending.ExpiresAt = time.Now().Add(-time.Minute)
+				} else {
+					pending.Plan.Summary = "different"
+				}
 				data, err = json.Marshal(pending)
 				if err != nil {
 					t.Fatal(err)
