@@ -8,101 +8,135 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/reidransom/pfly-cli/internal/auth"
 	"github.com/reidransom/pfly-cli/internal/gitx"
+	"github.com/reidransom/pfly-cli/internal/hosting"
 	"github.com/reidransom/pfly-cli/internal/misex"
 )
 
 func newShareCommand(app *App) *cobra.Command {
-	var dir, message string
+	var dir, message, name string
 	var timeout time.Duration
 	cmd := &cobra.Command{
 		Use:   "share",
-		Short: "Save your working version online and update the Shared Preview",
+		Short: "Share the current checkout at a stable preview address",
+		Long:  "Save local edits and share the current checkout. A preview name selects an address, not a Git revision. Use --name for detached HEAD or a branch that cannot be used as a preview name.",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			r := newDeploymentReport()
-			err := app.share(cmd.Context(), &r, dir, message, timeout)
+			if cmd.Flags().Changed("name") && name == "" {
+				return invalidPreviewName()
+			}
+			err := app.share(cmd.Context(), &r, dir, message, name, timeout)
 			return r.render(app.Printer, "share", err)
 		},
 	}
 	cmd.Flags().StringVar(&dir, "dir", "", "Path inside your website workspace")
+	cmd.Flags().StringVar(&name, "name", "", "Shared Preview name (defaults to the current branch)")
 	cmd.Flags().StringVarP(&message, "message", "m", "Update website", "Message for the saved revision")
 	cmd.Flags().DurationVar(&timeout, "timeout", misex.DefaultDeployTimeout, "Maximum time to update the Shared Preview")
 	return cmd
 }
 
-func (a *App) share(ctx context.Context, r *deploymentReport, dir, message string, timeout time.Duration) error {
+func invalidPreviewName() error {
+	return NewError("invalid_preview_name", "Use --name with a valid Shared Preview name, such as --name client.")
+}
+
+func (a *App) share(ctx context.Context, r *deploymentReport, dir, message, name string, timeout time.Duration) error {
 	if timeout <= 0 {
 		return NewError("invalid_timeout", "Timeout must be greater than zero.")
 	}
 	if strings.TrimSpace(message) == "" {
 		return NewError("invalid_message", "Provide a nonempty revision message or omit --message.")
 	}
+	ctx, stop := context.WithTimeout(ctx, timeout)
+	defer stop()
 	w, err := a.lockWorkspace(ctx, dir)
 	if err != nil {
 		return err
 	}
 	defer w.Close()
-
-	start, err := w.snapshot(ctx)
+	s, err := w.snapshot(ctx)
 	if err != nil {
 		return err
 	}
-	r.WorkspaceBranch, r.Branch, r.Revision = start.Branch, start.Branch, start.Revision
-	if err := start.RequireWorkingBranch(false); err != nil {
+	r.WorkspaceBranch, r.Branch, r.Revision = s.Branch, s.Branch, s.Revision
+	if err := s.RequireCheckout(false); err != nil {
 		return err
 	}
-	if _, _, err := w.bind(ctx, start); err != nil {
-		return err
-	}
-	if w.contract.Managed && !auth.ValidTaskRevision(start.Branch, start.Revision) {
-		return NewError("invalid_branch", "Choose a supported website branch before sharing.")
-	}
-	if err := w.prepareDeploy(ctx); err != nil {
-		return err
-	}
-
-	if _, _, err := w.bind(ctx, start); err != nil {
-		return err
-	}
-	saved, created, err := w.git.SaveWorkingVersion(ctx, w.root, start, message)
-	r.WorkspaceBranch, r.CommitCreated = saved.Branch, created
-	if created {
-		r.Revision = saved.Revision
-	}
+	_, target, err := w.bind(ctx, s)
 	if err != nil {
-		r.recordSaveFailure(err, "sharing")
 		return err
 	}
-	if _, _, err := w.bind(ctx, saved); err != nil {
-		return err
+	if w.mise == nil {
+		return NewError("mise_missing", "Run pfly open to prepare your website workspace.")
 	}
-	r.Push, err = w.git.Push(ctx, w.root, saved, true)
-	if err == nil {
-		err = w.verifyDeploy(ctx, saved)
-	}
-	if err != nil {
-		if current, checkErr := w.git.CurrentBranch(ctx, w.root); checkErr == nil || errors.Is(checkErr, gitx.ErrDetachedHead) {
-			r.WorkspaceBranch = current
+	var dest hosting.Selection
+	var create bool
+	if w.contract.Managed {
+		if name == "" {
+			name = s.Branch
 		}
-		switch {
-		case errors.Is(err, gitx.ErrSyncRequired):
-			r.Recovery = "Run pfly sync, review the changes and run pfly share again."
-		case errors.Is(err, gitx.ErrAccessDenied):
-			r.Recovery = "Run pfly login or ask the website owner for permission to save changes online."
-		default:
-			r.Recovery = "Check the working version and your connection before running pfly share again."
-			if errors.Is(err, gitx.ErrPushUnknown) {
-				r.humanRecovery = "Check the online version and your connection before running pfly share again."
-			}
+		if !hosting.ValidPreviewName(target.Slug, name) {
+			return invalidPreviewName()
 		}
+		dest, err = w.previewDestination(ctx, s, name, false)
+		create = errors.Is(err, hosting.ErrPreviewNotFound)
+		if err != nil && !create {
+			return err
+		}
+	} else {
+		if name != "" {
+			return NewError("name_unsupported", "Only a managed website can share a named preview.")
+		}
+		if err := s.RequireWorkingBranch(false); err != nil {
+			return err
+		}
+		if s.Branch == gitx.DefaultLiveBranch {
+			return NewError(gitx.CodeInvalidBranchName, "This provider reserves main for live deployments.")
+		}
+		if err := w.prepareDeploy(ctx); err != nil {
+			return err
+		}
+	}
+	if s.Dirty {
+		s, r.CommitCreated, err = w.git.SaveWorkingVersion(ctx, w.root, s, message)
+		r.WorkspaceBranch, r.Revision = s.Branch, s.Revision
+		if err != nil {
+			r.recordSaveFailure(err, "sharing")
+			return err
+		}
+	}
+	if err := w.syncForDeploy(ctx, r, s); err != nil {
 		return err
 	}
+	if create {
+		dest, err = w.previewDestination(ctx, s, name, true)
+		if err != nil {
+			return err
+		}
+		if dest.ReleaseID != nil || dest.Generation != 0 {
+			return NewError("destination_changed", "This preview was shared by someone else. Check pfly status --name "+name+" before continuing.")
+		}
+	}
+	return w.deploy(ctx, r, s, dest, misex.DeployOptions{Revision: s.Revision, Branch: s.Branch, Environment: "preview", Timeout: timeout})
+}
 
-	result, err := w.deploy(ctx, saved, "", misex.DeployOptions{
-		Revision: saved.Revision, Branch: saved.Branch, Environment: "preview", Timeout: timeout,
-	})
-	r.recordDeploy(result, err)
-	return err
+func (w *lockedWorkspace) previewDestination(ctx context.Context, s gitx.Snapshot, name string, create bool) (hosting.Selection, error) {
+	client, err := w.hostingClient(ctx, s)
+	if err != nil {
+		return hosting.Selection{}, err
+	}
+	if create {
+		if err := w.git.VerifyCheckout(ctx, w.root, s); err != nil {
+			return hosting.Selection{}, err
+		}
+	}
+	dest, err := client.Preview(ctx, name, create)
+	if !create && errors.Is(err, hosting.ErrPreviewNotFound) {
+		return dest, err
+	}
+	if err != nil || dest.State != "ready" || dest.Branch == gitx.DefaultLiveBranch {
+		return hosting.Selection{}, NewError("preview_unavailable", "Could not verify this Shared Preview. Check the name and your publishing access.")
+	}
+	return dest, nil
 }

@@ -2,6 +2,8 @@ package cli
 
 import (
 	"encoding/json"
+	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -99,6 +101,113 @@ func (f *shareFixture) report(wantError string, args ...string) deploymentReport
 	return got.deploymentReport
 }
 
+func TestShareGenericProviderOnManagedGitHost(t *testing.T) {
+	repo := newShareFixture(t, "draft")
+	f := &hostingFixture{shareFixture: repo, website: repo.bare}
+	code, out, diag := f.invoke("share", "--json")
+	if code != 0 || f.tokens != 0 || !strings.Contains(out, "https://draft.example.org") || runGitOrFail(t, f.env, f.website, "rev-parse", "draft") != f.base {
+		t.Fatalf("unexpected managed behavior: %s %s", out, diag)
+	}
+}
+
+func TestShareNamedPreview(t *testing.T) {
+	f := newDeployFixture(t, "main")
+	f.website = f.addFallback()
+	f.git("branch", "--set-upstream-to=origin/main", "main")
+	created := false
+	f.serve = func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == externalPath+"previews/client" && !created {
+			if r.Method == "GET" {
+				w.WriteHeader(http.StatusNotFound)
+				fmt.Fprint(w, `{"version":1,"error":{"code":"preview_not_found"}}`)
+				return
+			}
+			if r.Method != "POST" || runGitOrFail(t, f.env, f.website, "rev-parse", "main") != f.git("rev-parse", "HEAD") {
+				t.Fatal("provisioned before proof")
+			}
+			created = true
+		}
+		f.handle(w, r)
+	}
+	for _, text := range []string{"First", "Second", "New design"} {
+		if text == "New design" {
+			f.git("switch", "-c", "v2")
+		}
+		f.write("index.html", text)
+		code, got := f.command("share", "--name", "client")
+		if !created || code != 0 || got.URL != f.preview.URL || !got.CommitCreated || got.LiveWebsiteChanged == nil || *got.LiveWebsiteChanged || f.built != text || f.recorded.SourceBranch != f.git("branch", "--show-current") || runGitOrFail(t, f.env, f.bare, "show-ref") != f.base+" refs/heads/main" || f.git("rev-parse", "--abbrev-ref", "main@{upstream}") != "origin/main" {
+			t.Fatalf("share: %+v %+v %q", got, got.Error, f.built)
+		}
+	}
+	f.git("tag", "-a", "earlier", "-m", "earlier", "main^")
+	f.git("switch", "--detach", "refs/tags/earlier")
+	refs := runGitOrFail(t, f.env, f.website, "show-ref")
+	if code, got := f.command("share", "--name", "client"); code != 0 || f.built != "First" || f.recorded.SourceBranch != "" || got.URL != f.preview.URL || runGitOrFail(t, f.env, f.website, "show-ref") != refs {
+		t.Fatalf("detached preview %+v %+v", got, got.Error)
+	}
+	f.git("switch", "v2")
+	f.preview.Name, f.preview.Branch, f.preview.URL = "v2", "v2", "https://site-v2.example.org"
+	if code, got := f.command("share"); code != 0 || got.URL != f.preview.URL {
+		t.Fatalf("v2 default %+v %+v", got, got.Error)
+	}
+	f.git("switch", "main")
+	f.preview.Name, f.preview.Branch, f.preview.URL = "main", "preview-main", "https://site-main.example.org"
+	if code, got := f.command("share"); code != 0 || got.URL != f.preview.URL || *got.LiveWebsiteChanged || f.built != "Second" {
+		t.Fatalf("main default %+v %+v", got, got.Error)
+	}
+}
+
+func TestShareUnsafePreview(t *testing.T) {
+	for _, mode := range []string{"unsafe", "long", "unnamed", "dirty detached", "missing proof", "collision", "disabled", "invalid", "--tag", "--commit", "--branch"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newDeployFixture(t, "feature/header")
+			args := []string{"share", "--json"}
+			switch mode {
+			case "long":
+				f.git("switch", "-c", strings.Repeat("b", 64))
+			case "unnamed":
+				f.git("switch", "--detach")
+			case "missing proof", "dirty detached":
+				f.git("switch", "--detach")
+				args = append(args, "--name", "client")
+			case "collision", "disabled":
+				args = append(args, "--name", "client")
+				f.serve = func(w http.ResponseWriter, r *http.Request) {
+					if r.Method != "GET" {
+						t.Fatal("created unavailable preview")
+					}
+					w.WriteHeader(http.StatusConflict)
+				}
+			case "invalid":
+				args = append(args, "--name", "Mixed Case")
+			case "unsafe":
+			default:
+				args = append(args, mode, "v2")
+			}
+			if mode != "unnamed" && mode != "missing proof" {
+				f.write("new", "not saved")
+			}
+			rev := f.git("rev-parse", "HEAD")
+			if code, out, _ := f.invoke(args...); code == 0 || f.git("rev-parse", "HEAD") != rev || len(f.phases) != 0 || runGitOrFail(t, f.env, f.website, "show-ref") != f.base+" refs/heads/main" {
+				t.Fatalf("unsafe share: %s", out)
+			}
+		})
+	}
+}
+
+func TestShareStaleGeneration(t *testing.T) {
+	f := newDeployFixture(t, "draft")
+	f.serve = func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == externalPath+"selection" {
+			f.preview.Generation++
+		}
+		f.handle(w, r)
+	}
+	if code, got := f.command("share", "--name", "client"); code == 0 || got.Error.Code != "destination_changed" || len(f.phases) != 0 {
+		t.Fatalf("overwrote concurrent share %+v %+v", got, got.Error)
+	}
+}
+
 func TestShareJSONErrors(t *testing.T) {
 	for _, tc := range []struct{ code, message, details string }{
 		{"mise_tasks_failed", "Could not inspect website tasks.", "Ask the developer to add a deployment task to the website configuration."},
@@ -130,8 +239,6 @@ func TestShareFirstSave(t *testing.T) {
 	f := newShareFixture(t, "preview")
 	f.write(".gitignore", "ignored\n")
 	f.write("ignored", "private")
-	f.write("nested/added", "first")
-	f.git("add", "nested/added")
 	f.write("nested/added", "second")
 	if err := os.Remove(filepath.Join(f.dir, "index.html")); err != nil {
 		t.Fatal(err)
@@ -144,7 +251,7 @@ func TestShareFirstSave(t *testing.T) {
 	}
 	if f.git("status", "--porcelain") != "" || f.git("log", "-1", "--format=%s") != "New home page" ||
 		f.git("ls-tree", "-r", "--name-only", "HEAD") != ".gitignore\nmise.toml\nnested/added" ||
-		f.git("show", "HEAD:nested/added") != "second" || f.git("rev-parse", "--symbolic-full-name", "@{upstream}") != "refs/remotes/origin/preview" ||
+		f.git("show", "HEAD:nested/added") != "second" || f.git("for-each-ref", "--format=%(upstream)", "refs/heads/preview") != "" ||
 		f.git("rev-parse", "main") != f.base ||
 		runGitOrFail(t, f.env, f.bare, "show-ref") != f.base+" refs/heads/main\n"+got.Revision+" refs/heads/preview" {
 		t.Fatal("unexpected saved contents, tracking or refs")
@@ -157,7 +264,7 @@ func TestShareCleanNamedVersion(t *testing.T) {
 	f.env = execx.MergeEnv(f.env, "GIT_AUTHOR_NAME=")
 	code, out, diag := f.run()
 	if code != 0 || diag != "" || !strings.Contains(out, "https://draft.example.org") ||
-		!strings.Contains(out, "Your Live Website has not changed.") || f.git("rev-parse", "@{upstream}") != f.base ||
+		!strings.Contains(out, "Your Live Website has not changed.") || f.git("for-each-ref", "--format=%(upstream)", "refs/heads/draft") != "" ||
 		runGitOrFail(t, f.env, f.bare, "show-ref") != f.base+" refs/heads/draft\n"+f.base+" refs/heads/main" {
 		t.Fatalf("clean first share: %d %s %s", code, out, diag)
 	}
@@ -206,8 +313,8 @@ func TestSharePushAndDeployGuards(t *testing.T) {
 	for _, tc := range []struct{ mode, want, push string }{
 		{"denied", gitx.CodeAccessDenied, gitx.PushRejected},
 		{"diverged", gitx.CodeSyncRequired, gitx.PushRejected},
-		{"remote race", gitx.CodeSyncRequired, gitx.PushUpdated},
-		{"local edit", gitx.CodeDirtyWorktree, gitx.PushUpdated},
+		{"remote race", gitx.CodeSyncRequired, gitx.PushUnknown},
+		{"local edit", gitx.CodeDirtyWorktree, gitx.PushUnknown},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			t.Parallel()
