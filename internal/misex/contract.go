@@ -21,12 +21,13 @@ const (
 	TaskDeployFinalize = "deploy-finalize"
 )
 
-// Contract binds a review to the exact contents of the root mise.toml.
+// Contract binds a review to the root tasks and managed project.toml.
 // A generic provider has no repository assertion or Dash credential exchange.
 type Contract struct {
 	Managed     bool
 	Repository  string
 	Fingerprint string
+	siteDir     string
 }
 
 // ReadRepository reads only the root repository assertion for sync. A missing
@@ -53,7 +54,11 @@ func ReadContract(root string) (Contract, error) {
 	if err != nil {
 		return Contract{}, err
 	}
-	if err := p.requireContract(); err != nil {
+	if p.Managed {
+		if err := p.readTarget(root); err != nil {
+			return Contract{}, err
+		}
+	} else if err := p.requireContract(); err != nil {
 		return Contract{}, err
 	}
 	return p.Contract, nil
@@ -205,7 +210,7 @@ func (p *project) readDeclarations(config table) error {
 		}
 		if workflowTask(name) {
 			if (name == TaskDeploy && p.Managed) || (isPhase(name) && !p.Managed) {
-				return invalidContract("Use deploy alone for a generic provider or PFLY_REPOSITORY with all four deploy phases.")
+				return invalidContract("Use deploy for a generic provider or PFLY_REPOSITORY with deploy-build for a managed website.")
 			}
 			if !rootTask(task) {
 				return invalidContract("Define " + name + " with a run command in the root file.")
@@ -219,7 +224,8 @@ func (p *project) readDeclarations(config table) error {
 func (p *project) requireContract() error {
 	required := []string{TaskPreview, TaskLocalStatus, TaskRemoteStatus}
 	if p.Managed {
-		required = append(required, TaskDeployPrepare, TaskDeployBuild, TaskDeployUpload, TaskDeployFinalize)
+		// Historical transport tasks may remain declared but are never dispatched.
+		required = []string{TaskPreview, TaskLocalStatus, TaskDeployBuild}
 	} else if p.tasks[TaskDeploy] == nil {
 		return newError(CodeMiseTasksFailed, errors.Join(ErrMiseTasksFailed, ErrDeployTaskMissing),
 			"Ask the developer to add a deployment task to the website configuration.", "")

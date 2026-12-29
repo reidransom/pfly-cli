@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"os"
 	"os/exec"
@@ -21,7 +20,7 @@ import (
 )
 
 const (
-	phaseToken        = "opaque;private-deploy-token"
+	phaseToken        = "host_0123456789012345678901234567890123456789012"
 	phaseIntent       = "2d40d37d-5416-4a51-9759-4c644173f1ec"
 	phaseGrant        = "0e570ff7-bbb2-4004-a5ef-54f2ae6443eb"
 	phaseUpload       = "3af182aa-a31f-4ad1-a1b5-2769d89bad6f"
@@ -36,8 +35,10 @@ const (
 )
 
 func phaseOptions() ManagedOptions {
+	deploy := deployOptions()
+	deploy.TargetURL = phaseURL
 	return ManagedOptions{
-		DeployOptions: deployOptions(), Token: phaseToken, Origin: "https://r2ware.dev", Site: "test",
+		DeployOptions: deploy, Token: phaseToken, Origin: "https://r2ware.dev", Site: "test",
 		Secrets: []string{phaseGrant, phaseIntent}, CDNURL: phaseCDN, UploadID: phaseUpload,
 	}
 }
@@ -62,12 +63,8 @@ run = "./record finalize"
 set -eu
 printf '%s\n' "$1" >> order
 env > "$1.env"
-case "$1" in
-  prepare) echo '` + phasePrepareJSON + `' ;;
-  build) echo 'progress on stdout' ;;
-  upload) echo '` + phaseUploadJSON + `' ;;
-  finalize) printf '{` + phaseIDsJSON + `,"branch":"%s","environment":"%s","url":"https://%s.example.org/"}\n' "$PFLY_BRANCH" "$PFLY_ENVIRONMENT" "$PFLY_BRANCH" ;;
-esac
+test "$1" = build
+echo 'progress on stdout'
 `
 	for _, live := range []bool{false, true} {
 		opts := phaseOptions()
@@ -93,62 +90,38 @@ esac
 			if err := client.PrepareWorkspace(ctx, root); err != nil {
 				t.Fatal(err)
 			}
-			cdn, err := client.RunPrepare(ctx, root, opts)
-			if err != nil || cdn != phaseCDN {
-				t.Fatalf("prepare %q, %v", cdn, err)
-			}
 			if err := client.RunBuild(ctx, root, opts); err != nil {
 				t.Fatal(err)
 			}
-			got, err := client.RunUpload(ctx, root, opts)
-			if err != nil || got != (DeployResult{UploadID: phaseUpload}) {
-				t.Fatalf("upload %+v, %v", got, err)
-			}
-			got, err = client.RunFinalize(ctx, root, opts)
-			want := DeployResult{
-				URL: "https://" + opts.Branch + ".example.org/", Branch: opts.Branch, Environment: opts.Environment,
-				UploadID: phaseUpload, OperationID: phaseOperation, ManifestID: phaseManifest,
-			}
-			if err != nil || got != want {
-				t.Fatalf("finalize %+v, %v", got, err)
-			}
-			if order, err := os.ReadFile(filepath.Join(root, "order")); err != nil || string(order) != "prepare\nbuild\nupload\nfinalize\n" {
+			if order, err := os.ReadFile(filepath.Join(root, "order")); err != nil || string(order) != "build\n" {
 				t.Fatalf("unexpected task invocations %q, %v", order, err)
 			}
-			for _, phase := range []string{"prepare", "build", "upload", "finalize"} {
-				data, err := os.ReadFile(filepath.Join(root, phase+".env"))
-				if err != nil {
-					t.Fatal(err)
+			phase := "build"
+			data, err := os.ReadFile(filepath.Join(root, phase+".env"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			expected := map[string]string{
+				"PFLY_REPOSITORY": "https://r2ware.dev/git/test.git", "PFLY_REVISION": opts.Revision,
+				"PFLY_BRANCH": opts.Branch, "PFLY_ENVIRONMENT": opts.Environment,
+			}
+			if live {
+				expected["PFLY_TARGET_URL"] = opts.TargetURL
+			}
+			expected["PFLY_CDN_URL"] = phaseCDN
+			actual := make(map[string]string)
+			for line := range strings.SplitSeq(string(data), "\n") {
+				key, value, _ := strings.Cut(line, "=")
+				if strings.Contains(value, "ambient-") || strings.Contains(value, phaseGrant) || strings.Contains(value, phaseIntent) ||
+					strings.Contains(value, phaseToken) {
+					t.Errorf("private value in %s variable %s", phase, key)
 				}
-				expected := map[string]string{
-					"PFLY_REPOSITORY": "https://r2ware.dev/git/test.git", "PFLY_REVISION": opts.Revision,
-					"PFLY_BRANCH": opts.Branch, "PFLY_ENVIRONMENT": opts.Environment,
+				if strings.HasPrefix(key, "PFLY_") {
+					actual[key] = value
 				}
-				if live {
-					expected["PFLY_TARGET_URL"] = opts.TargetURL
-				}
-				if phase == "build" {
-					expected["PFLY_CDN_URL"] = phaseCDN
-				} else {
-					expected["PFLY_API_TOKEN"], expected["PFLY_API_ORIGIN"], expected["PFLY_SITE"] = phaseToken, opts.Origin, opts.Site
-				}
-				if phase == "finalize" {
-					expected["PFLY_UPLOAD_ID"] = phaseUpload
-				}
-				actual := make(map[string]string)
-				for line := range strings.SplitSeq(string(data), "\n") {
-					key, value, _ := strings.Cut(line, "=")
-					if strings.Contains(value, "ambient-") || strings.Contains(value, phaseGrant) || strings.Contains(value, phaseIntent) ||
-						(strings.Contains(value, phaseToken) && key != "PFLY_API_TOKEN") {
-						t.Errorf("private value in %s variable %s", phase, key)
-					}
-					if strings.HasPrefix(key, "PFLY_") {
-						actual[key] = value
-					}
-				}
-				if !maps.Equal(expected, actual) {
-					t.Errorf("unexpected %s environment keys %v, want %v with exact values", phase, slices.Sorted(maps.Keys(actual)), slices.Sorted(maps.Keys(expected)))
-				}
+			}
+			if !maps.Equal(expected, actual) {
+				t.Errorf("unexpected %s environment keys %v, want %v with exact values", phase, slices.Sorted(maps.Keys(actual)), slices.Sorted(maps.Keys(expected)))
 			}
 		})
 	}
@@ -165,7 +138,7 @@ func TestManagedDeployValidatesInputsBeforeLaunch(t *testing.T) {
 		func(o *ManagedOptions) { o.Token = "" },
 		func(o *ManagedOptions) { o.Origin = "https://other.r2ware.dev" },
 		func(o *ManagedOptions) { o.Site = "another" },
-		func(o *ManagedOptions) { o.TargetURL = phaseURL },
+		func(o *ManagedOptions) { o.TargetURL = "" },
 		func(o *ManagedOptions) {
 			o.Branch, o.Environment, o.TargetURL = "main", "live", "http://invalid.example.org"
 		},
@@ -208,28 +181,22 @@ func TestManagedDeployDiagnostics(t *testing.T) {
 	wantDeadline, _ := ctx.Deadline()
 	runner := &fakeRunner{fn: func(ctx context.Context, spec execx.Spec) (execx.Result, error) {
 		if end, ok := ctx.Deadline(); !ok || !end.Equal(wantDeadline) || spec.CaptureLimit != deployOutputLimit ||
-			!slices.Equal(spec.Args, []string{"run", "--quiet", "--output", "interleave", TaskDeployUpload}) {
+			spec.Name != "/usr/bin/takeoff" || spec.Args[0] != "upload" || spec.StderrWriter != nil || spec.StdoutWriter != nil {
 			t.Fatal("unexpected invocation, deadline or output limit")
 		}
-		for _, fragment := range []string{"progress\nopaque;pri", "vate-deploy-token\n" + phaseGrant + " " + phaseIntent + " ", "ambient-key\n"} {
-			_, _ = io.WriteString(spec.StderrWriter, fragment)
-		}
-		return execx.Result{Stdout: `{"upload_id":"` + phaseGrant + `"}`, Stderr: "progress", ExitCode: 1}, errors.New(phaseToken)
+		return execx.Result{Stdout: `{"upload_id":"` + phaseGrant + `"}`, Stderr: phaseToken + " " + phaseGrant + " " + phaseIntent + " ambient-key", ExitCode: 1}, errors.New(phaseToken)
 	}}
 	client := New(Options{Runner: runner, Printer: p, Env: []string{"CUSTOM_HOST_KEY=ambient-key"}})
 	got, err := client.RunUpload(ctx, root, opts)
-	if !errors.Is(err, ErrDeployFailed) || got != (DeployResult{}) || msg.Len() != 0 || strings.Count(notice.String(), "progress") != 1 {
+	if !errors.Is(err, ErrDeployFailed) || got != (DeployResult{}) || msg.Len() != 0 || notice.Len() != 0 {
 		t.Fatal("missing failure or duplicate diagnostics")
 	}
 	marshaled, _ := json.Marshal(opts)
 	combined := notice.String() + err.Error() + string(marshaled)
-	for _, secret := range []string{phaseGrant, phaseIntent, "private-deploy-token", "ambient-key"} {
+	for _, secret := range []string{phaseGrant, phaseIntent, phaseToken, "ambient-key"} {
 		if strings.Contains(combined, secret) {
 			t.Fatal("private material escaped into task output")
 		}
-	}
-	if strings.Count(notice.String(), output.RedactedPlaceholder) != 4 {
-		t.Fatal("expected all four literal secrets to be redacted")
 	}
 	runner.fn = func(context.Context, execx.Spec) (execx.Result, error) {
 		return execx.Result{Stderr: phaseToken + " " + phaseIntent, Stdout: phaseToken, ExitCode: 1}, errors.New(phaseToken)
@@ -251,7 +218,7 @@ func TestManagedCDNURL(t *testing.T) {
 		"https://cdn.example.org", "https://cdn.example.org/", "https://cdn.example.org/assets", phaseCDN + "?",
 		phaseCDN + "#fragment", phaseCDN + "../", phaseCDN + "./", phaseCDN + "%2E/", phaseCDN + "%2f/", phaseCDN + "%5C/",
 		phaseCDN + "%FF/", phaseCDN + "%00/", phaseCDN + "/", phaseCDN + "%61/", phaseCDN + "a b/", phaseCDN + "literal+/",
-		phaseCDN + "opaque%3Bprivate-deploy-token/",
+		phaseCDN + phaseToken + "/",
 	} {
 		if validCDNURL(raw, []string{phaseToken}) {
 			t.Errorf("accepted %s", raw)

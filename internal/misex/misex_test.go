@@ -35,7 +35,7 @@ func (f *fakeRunner) Run(ctx context.Context, spec execx.Spec) (execx.Result, er
 }
 
 func (f *fakeRunner) LookPath(file string) (string, error) {
-	return file, nil
+	return "/usr/bin/" + file, nil
 }
 
 func TestPrepareWorkspace_MissingMiseTOML(t *testing.T) {

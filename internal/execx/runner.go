@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -148,6 +149,8 @@ func (c *capture) Write(p []byte) (int, error) {
 	return n, nil
 }
 
+var privateCredential = regexp.MustCompile(`(?:host_[A-Za-z0-9_-]{43}|git(?:at|r)_[A-Za-z0-9_.-]+)`)
+
 func (r *OSRunner) resolveEnv(spec Spec) []string {
 	var base []string
 	switch {
@@ -159,11 +162,29 @@ func (r *OSRunner) resolveEnv(spec Spec) []string {
 		base = os.Environ()
 	}
 
+	// Never propagate pFly credentials inherited from another process.
+	// Explicit per-command overrides (only Takeoff for the hosting token)
+	// are separate from the ambient environment and generic provider keys.
+	var clean []string
+	for i, entry := range base {
+		name, value, _ := strings.Cut(entry, "=")
+		if name == "PFLY_API_TOKEN" || name == "PFLY_GRANT_ID" || name == "R2WARE_PUBLISH_INTENT" ||
+			(strings.Contains(value, "host_") || strings.Contains(value, "git")) && privateCredential.MatchString(value) {
+			if clean == nil {
+				clean = make([]string, i, len(base))
+				copy(clean, base[:i])
+			}
+			continue
+		}
+		if clean != nil {
+			clean = append(clean, entry)
+		}
+	}
+	if clean != nil {
+		base = clean
+	}
 	if len(spec.ExtraEnv) > 0 {
 		return MergeEnv(base, spec.ExtraEnv...)
 	}
-
-	out := make([]string, len(base))
-	copy(out, base)
-	return out
+	return base
 }

@@ -15,19 +15,17 @@ func TestStatusTaskRejectsUnsafeResults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	opts := RemoteStatusOptions{Contract: contract, Origin: "https://r2ware.dev", Site: "test", Token: "private-value"}
-	const valid = `{"shared_preview":null,"live_website":{"branch":"main","url":"https://live.test","deployed":false}}`
+	opts := RemoteStatusOptions{Contract: contract, Origin: "https://r2ware.dev", Site: "test", Token: phaseToken, UploadID: phaseUpload}
+	const valid = `{"shared_preview":null,"live_website":null,"outcome":{"branch":"main","operation_id":"` + phaseOperation + `","upload_id":"` + phaseUpload + `","state":"committed","result":"succeeded"}}`
 	for name, res := range map[string]execx.Result{
 		"truncated":              {Stdout: valid, StdoutTruncated: true},
 		"incomplete diagnostics": {Stdout: valid, Stderr: "private-", StderrTruncated: true},
 		"oversize":               {Stdout: valid + strings.Repeat(" ", statusOutputLimit)},
 		"trailing":               {Stdout: valid + "{}"},
-		"duplicate":              {Stdout: strings.Replace(valid, `"deployed"`, `"deployed":true,"deployed"`, 1)},
-		"alias":                  {Stdout: strings.Replace(valid, `"url"`, `"URL"`, 1)},
-		"credentials":            {Stdout: strings.Replace(valid, "live.test", "private-value.test", 1)},
-		"escaped secret":         {Stdout: strings.Replace(valid, "live.test", `private-\u0076alue.test`, 1)},
-		"non-HTTPS":              {Stdout: strings.Replace(valid, "https:", "http:", 1)},
-		"unrequested evidence":   {Stdout: strings.Replace(valid, `"shared_preview"`, `"outcome":null,"shared_preview"`, 1)},
+		"duplicate":              {Stdout: strings.Replace(valid, `"branch"`, `"branch":"other","branch"`, 1)},
+		"alias":                  {Stdout: strings.Replace(valid, `"branch"`, `"Branch"`, 1)},
+		"mismatched upload":      {Stdout: strings.Replace(valid, phaseUpload, phaseGrant, 1)},
+		"missing outcome":        {Stdout: `{"shared_preview":null,"live_website":null}`},
 		"exit":                   {Stdout: valid, Stderr: "warning: private-value", ExitCode: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -68,12 +66,12 @@ func TestStatusEvidenceIdentity(t *testing.T) {
 }
 
 func TestStatusTaskIgnoresNonSecretAmbientEnvVars(t *testing.T) {
-	root := managedRoot(t)
+	root := genericRoot(t)
 	contract, err := ReadContract(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	opts := RemoteStatusOptions{Contract: contract, Origin: "https://r2ware.dev", Site: "test", Token: "private-value"}
+	opts := RemoteStatusOptions{Contract: contract}
 	const valid = `{"shared_preview":null,"live_website":{"branch":"main","url":"https://live.test","deployed":true,"state":"ready","deployed_at":"2026-12-22T21:56:44.397146Z"}}`
 	runner := &fakeRunner{fn: func(_ context.Context, _ execx.Spec) (execx.Result, error) {
 		return execx.Result{Stdout: valid}, nil

@@ -10,21 +10,25 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/reidransom/pfly-cli/internal/auth"
-	"github.com/reidransom/pfly-cli/internal/gitx"
+	"github.com/reidransom/pfly-cli/internal/execx"
+	"github.com/reidransom/pfly-cli/internal/hosting"
 	"github.com/reidransom/pfly-cli/internal/output"
 )
 
 const statusOutputLimit = 64 << 10
 
-// RemoteEnvironmentStatus describes Shared Preview or Live Website state
-// reported by `mise run remote-status`.
+// RemoteEnvironmentStatus describes a provider's current website selection.
 type RemoteEnvironmentStatus struct {
-	Branch     string `json:"branch,omitempty"`
-	URL        string `json:"url,omitempty"`
-	Deployed   *bool  `json:"deployed"`
-	State      string `json:"state,omitempty"`
-	DeployedAt string `json:"deployed_at,omitempty"`
+	Branch     string          `json:"branch,omitempty"`
+	URL        string          `json:"url,omitempty"`
+	Deployed   *bool           `json:"deployed"`
+	State      string          `json:"state,omitempty"`
+	DeployedAt string          `json:"deployed_at,omitempty"`
+	Name       string          `json:"name,omitempty"`
+	Generation *int64          `json:"generation,omitempty"`
+	ReleaseID  *int64          `json:"release_id,omitempty"`
+	UploadID   string          `json:"upload_id,omitempty"`
+	Source     *hosting.Source `json:"source,omitempty"`
 }
 
 // Degraded reports when inspection cannot establish deployment status, even
@@ -50,7 +54,7 @@ type UploadOutcome struct {
 	Result      string  `json:"result"`
 }
 
-// RemoteStatusResult is the JSON contract emitted on stdout by `mise run remote-status`.
+// RemoteStatusResult contains generic provider status or a managed upload inspection.
 type RemoteStatusResult struct {
 	SharedPreview *RemoteEnvironmentStatus `json:"shared_preview"`
 	LiveWebsite   *RemoteEnvironmentStatus `json:"live_website"`
@@ -68,37 +72,36 @@ type RemoteStatusOptions struct {
 	Secrets  []string `json:"-"` // Used only for redaction.
 }
 
-// RunRemoteStatus runs one read-only task with just its branch and, for a
-// verified managed checkout, one fresh grant and any requested upload selector.
+// RunRemoteStatus inspects managed uploads directly. Only a generic provider
+// may run a remote-status task, and never with a pFly credential.
 func (c *Client) RunRemoteStatus(ctx context.Context, root string, timeout time.Duration, opts RemoteStatusOptions) (RemoteStatusResult, error) {
 	ctx, cancel := withOptionalTimeout(ctx, timeout)
 	defer cancel()
-	spec, err := c.workspaceSpec(root, "run", "--quiet", "--output", "interleave", TaskRemoteStatus)
-	if err != nil {
-		return RemoteStatusResult{}, err
-	}
-	spec.CaptureLimit = statusOutputLimit
-	if opts.Branch != "" {
-		spec.ExtraEnv = append(spec.ExtraEnv, "PFLY_BRANCH="+opts.Branch)
-	}
-	if opts.Contract.Managed || opts.Token != "" || opts.UploadID != "" {
-		contract, err := ReadContract(root)
-		if err != nil || contract != opts.Contract || !contract.Managed ||
-			!auth.ValidTaskToken(opts.Token) || !auth.ValidTaskOrigin(opts.Origin) ||
-			contract.Repository != opts.Origin+"/git/"+opts.Site+".git" ||
-			(opts.UploadID != "" && !ValidUploadID(opts.UploadID)) {
-			return RemoteStatusResult{}, newError(CodeStatusFailed, ErrStatusFailed, "Could not verify the remote status task.", "")
-		}
-		spec.ExtraEnv = append(spec.ExtraEnv, "PFLY_API_TOKEN="+opts.Token, "PFLY_API_ORIGIN="+opts.Origin, "PFLY_SITE="+opts.Site)
-		if opts.UploadID != "" {
-			spec.ExtraEnv = append(spec.ExtraEnv, "PFLY_UPLOAD_ID="+opts.UploadID)
-		}
-	}
-
 	if err := ctx.Err(); err != nil {
 		return RemoteStatusResult{}, err
 	}
-	c.verbosef("running mise %s task in %s", TaskRemoteStatus, root)
+	var spec execx.Spec
+	var err error
+	if opts.Contract.Managed || opts.Token != "" || opts.UploadID != "" {
+		contract, readErr := ReadContract(root)
+		if readErr != nil || contract != opts.Contract || !contract.Managed || !ValidUploadID(opts.UploadID) {
+			return RemoteStatusResult{}, newError(CodeStatusFailed, ErrStatusFailed, "Could not verify the upload request.", "")
+		}
+		spec, err = c.takeoff(root, contract, "site-status", opts.Origin, opts.Site, opts.Token, "", opts.UploadID)
+		if err != nil {
+			return RemoteStatusResult{}, newError(CodeStatusFailed, ErrStatusFailed, "Could not inspect this upload.", err.Error())
+		}
+	} else {
+		spec, err = c.workspaceSpec(root, "run", "--quiet", "--output", "interleave", TaskRemoteStatus)
+		if err != nil {
+			return RemoteStatusResult{}, err
+		}
+		if opts.Branch != "" {
+			spec.ExtraEnv = []string{"PFLY_BRANCH=" + opts.Branch}
+		}
+		c.verbosef("running mise %s task in %s", TaskRemoteStatus, root)
+	}
+	spec.CaptureLimit = statusOutputLimit
 	res, err := c.runner.Run(ctx, spec)
 	if ctx.Err() != nil {
 		return RemoteStatusResult{}, newError(CodeStatusFailed, errors.Join(ErrStatusFailed, ctx.Err()),
@@ -110,13 +113,26 @@ func (c *Client) RunRemoteStatus(ctx context.Context, root string, timeout time.
 	if res.StdoutTruncated || res.StderrTruncated || len(res.Stdout) > statusOutputLimit || len(res.Stderr) > statusOutputLimit {
 		return failed("The remote status response exceeded the size limit.")
 	}
+	if opts.Contract.Managed {
+		// Takeoff can choose an arbitrary fallback preview. Its projections
+		// are not evidence of the currently selected website or preview.
+		var fields map[string]json.RawMessage
+		if err != nil || res.ExitCode != 0 || !utf8.ValidString(res.Stdout) || decodeStrictJSONObject(res.Stdout, &fields) != nil {
+			return failed("Could not verify the Takeoff response.")
+		}
+		outcome := parseUploadOutcome(fields["outcome"], opts.UploadID)
+		if outcome == nil {
+			return failed("The original upload outcome is unknown.")
+		}
+		return RemoteStatusResult{Outcome: outcome}, nil
+	}
 	secrets := c.taskSecrets(opts.Token, opts.Secrets)
 	stderr := output.RedactWithSecrets(res.Stderr, secrets...)
 	// Never use stdout, parser errors or arbitrary runner errors in diagnostics.
 	if err != nil || res.ExitCode != 0 {
 		return failed(stderr)
 	}
-	result, err := parseRemoteStatus(res.Stdout, opts.Contract.Managed, opts.UploadID)
+	result, err := parseRemoteStatus(res.Stdout)
 	if err != nil {
 		return failed(strings.TrimSpace(err.Error() + "\n" + stderr))
 	}
@@ -132,12 +148,6 @@ func (c *Client) RunRemoteStatus(ctx context.Context, root string, timeout time.
 			}
 		}
 	}
-	if out := result.Outcome; out != nil {
-		if output.RedactWithSecrets(out.Branch, secrets...) != out.Branch ||
-			(out.OperationID != nil && output.RedactWithSecrets(*out.OperationID, secrets...) != *out.OperationID) {
-			return failed("The upload outcome contains unsafe values.")
-		}
-	}
 	for line := range strings.SplitSeq(stderr, "\n") {
 		line = strings.TrimSpace(line)
 		if strings.Contains(strings.ToLower(line), "warning:") {
@@ -149,7 +159,7 @@ func (c *Client) RunRemoteStatus(ctx context.Context, root string, timeout time.
 	return result, nil
 }
 
-func parseRemoteStatus(raw string, managed bool, uploadID string) (RemoteStatusResult, error) {
+func parseRemoteStatus(raw string) (RemoteStatusResult, error) {
 	var fields map[string]json.RawMessage
 	if !utf8.ValidString(raw) || decodeStrictJSONObject(raw, &fields) != nil {
 		return RemoteStatusResult{}, errors.New("remote-status task did not return a valid JSON object on stdout")
@@ -160,10 +170,6 @@ func parseRemoteStatus(raw string, managed bool, uploadID string) (RemoteStatusR
 	for key := range fields {
 		switch key {
 		case "shared_preview", "live_website", "local_preview":
-		case "outcome":
-			if uploadID == "" {
-				return RemoteStatusResult{}, errors.New("remote-status returned an unrequested upload outcome")
-			}
 		default:
 			return RemoteStatusResult{}, errors.New("remote-status returned an unexpected field")
 		}
@@ -173,7 +179,7 @@ func parseRemoteStatus(raw string, managed bool, uploadID string) (RemoteStatusR
 	for key, target := range map[string]**RemoteEnvironmentStatus{
 		"shared_preview": &result.SharedPreview, "live_website": &result.LiveWebsite,
 	} {
-		if fields[key] == nil && !managed {
+		if fields[key] == nil {
 			continue
 		}
 		var env map[string]json.RawMessage
@@ -191,23 +197,11 @@ func parseRemoteStatus(raw string, managed bool, uploadID string) (RemoteStatusR
 		if s == nil {
 			continue
 		}
-		if managed {
-			if key == "live_website" && s.Branch != gitx.DefaultLiveBranch ||
-				key == "shared_preview" && gitx.ValidateBranchName(s.Branch) != nil {
-				return RemoteStatusResult{}, fmt.Errorf("invalid %s.branch", key)
-			}
-			if !ValidManagedURL(s.URL) {
-				return RemoteStatusResult{}, fmt.Errorf("invalid %s.url", key)
-			}
-		} else if s.URL != "" {
+		if s.URL != "" {
 			if u, err := ValidateHTTPURL(s.URL); err != nil || u.User != nil {
 				return RemoteStatusResult{}, fmt.Errorf("invalid %s.url", key)
 			}
 		}
-	}
-	if uploadID != "" {
-		// Unavailable or mismatched evidence never obscures valid current state.
-		result.Outcome = parseUploadOutcome(fields["outcome"], uploadID)
 	}
 	return result, nil
 }
@@ -223,8 +217,8 @@ func parseUploadOutcome(raw json.RawMessage, uploadID string) *UploadOutcome {
 			return nil
 		}
 	}
-	if !ValidUploadID(uploadID) || o.UploadID != uploadID || (o.Branch != gitx.DefaultLiveBranch && gitx.ValidateBranchName(o.Branch) != nil) ||
-		(o.OperationID != nil && (!auth.ValidTaskID(*o.OperationID) || *o.OperationID == uploadID)) ||
+	if !ValidUploadID(uploadID) || o.UploadID != uploadID || !hosting.ValidBranch(o.Branch) ||
+		(o.OperationID != nil && (!ValidUploadID(*o.OperationID) || *o.OperationID == uploadID)) ||
 		(o.OperationID == nil && o.State != "unknown") {
 		return nil
 	}

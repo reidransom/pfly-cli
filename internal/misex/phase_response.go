@@ -7,7 +7,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/reidransom/pfly-cli/internal/auth"
 	"github.com/reidransom/pfly-cli/internal/output"
 )
 
@@ -70,7 +69,7 @@ func recoveryIDs(original string, fields map[string]string, stderr string, secre
 		}
 		result.UploadID = id
 	}
-	if id := fields["operation_id"]; auth.ValidTaskID(id) && id != result.UploadID {
+	if id := fields["operation_id"]; ValidUploadID(id) && id != result.UploadID {
 		result.OperationID = id
 	}
 	if id := fields["manifest_id"]; manifestID.MatchString(id) {

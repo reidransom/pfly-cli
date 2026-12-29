@@ -32,10 +32,11 @@ type Options struct {
 
 // Client executes mise workspace and task operations through execx.Runner.
 type Client struct {
-	runner   execx.Runner
-	printer  *output.Printer
-	misePath string
-	env      []string
+	takeoffBinary execx.TrustedBinary
+	runner        execx.Runner
+	printer       *output.Printer
+	misePath      string
+	env           []string
 }
 
 // Canonical mise task names for the pFly workflow contract.
@@ -302,6 +303,9 @@ func (c *Client) workspaceSpec(dir string, args ...string) (execx.Spec, error) {
 	}
 	if len(args) > 0 && args[0] == "run" {
 		task := args[len(args)-1]
+		if p.Managed && task != TaskPreview && task != TaskLocalStatus && task != TaskDeployBuild {
+			return execx.Spec{}, invalidContract("Hosting operations cannot run as website tasks.")
+		}
 		if !workflowTask(task) || p.tasks[task] == nil {
 			return execx.Spec{}, invalidContract("Define the requested website task in the root file.")
 		}

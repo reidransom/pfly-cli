@@ -10,6 +10,7 @@ import (
 
 	"github.com/reidransom/pfly-cli/internal/auth"
 	"github.com/reidransom/pfly-cli/internal/execx"
+	"github.com/reidransom/pfly-cli/internal/hosting"
 	"github.com/reidransom/pfly-cli/internal/output"
 )
 
@@ -27,12 +28,7 @@ type ManagedOptions struct {
 
 // ValidUploadID checks the exact UUID spelling used for publication.
 func ValidUploadID(id string) bool {
-	return auth.ValidTaskID(id)
-}
-
-// ValidManagedURL accepts public HTTPS origins with an optional root slash.
-func ValidManagedURL(raw string) bool {
-	return auth.ValidHTTPSOrigin(strings.TrimSuffix(raw, "/"))
+	return hosting.ValidUploadID(id)
 }
 
 // RunPrepare obtains the public asset prefix for this build.
@@ -50,7 +46,7 @@ func (c *Client) RunPrepare(ctx context.Context, root string, opts ManagedOption
 }
 
 // RunBuild invokes a fresh process with deployment metadata and the prepared
-// CDN prefix. No grant, hosting origin or upload selector goes to the build.
+// CDN prefix. No credential, hosting origin or upload selector goes to the build.
 func (c *Client) RunBuild(ctx context.Context, root string, opts ManagedOptions) error {
 	secrets := c.taskSecrets(opts.Token, opts.Secrets)
 	if !validCDNURL(opts.CDNURL, secrets) {
@@ -80,8 +76,8 @@ func (c *Client) RunUpload(ctx context.Context, root string, opts ManagedOptions
 	return recoveryIDs("", fields, res.Stderr, secrets), err
 }
 
-// RunFinalize accepts success only for the confirmed transfer and, for live
-// publication, the exact reviewed destination. Failures expose only safe IDs.
+// RunFinalize accepts success only for the original upload and exact
+// destination. Failures expose only safe IDs.
 func (c *Client) RunFinalize(ctx context.Context, root string, opts ManagedOptions) (DeployResult, error) {
 	secrets := c.taskSecrets(opts.Token, opts.Secrets)
 	if !ValidUploadID(opts.UploadID) || output.RedactWithSecrets(opts.UploadID, secrets...) != opts.UploadID {
@@ -90,10 +86,9 @@ func (c *Client) RunFinalize(ctx context.Context, root string, opts ManagedOptio
 	res, err := c.runPhase(ctx, root, TaskDeployFinalize, opts, secrets)
 	fields, ok := phaseFields(res.Stdout, secrets)
 	if err == nil && ok && len(fields) == 6 && fields["upload_id"] == opts.UploadID &&
-		auth.ValidTaskID(fields["operation_id"]) && fields["operation_id"] != opts.UploadID &&
+		ValidUploadID(fields["operation_id"]) && fields["operation_id"] != opts.UploadID &&
 		manifestID.MatchString(fields["manifest_id"]) && fields["branch"] == opts.Branch &&
-		fields["environment"] == opts.Environment && ValidManagedURL(fields["url"]) &&
-		(opts.Environment != "live" || strings.TrimSuffix(fields["url"], "/") == opts.TargetURL) {
+		fields["environment"] == opts.Environment && fields["url"] == opts.TargetURL {
 		return DeployResult{
 			URL: fields["url"], Branch: opts.Branch, Environment: opts.Environment,
 			UploadID: opts.UploadID, OperationID: fields["operation_id"], ManifestID: fields["manifest_id"],
@@ -106,26 +101,48 @@ func (c *Client) RunFinalize(ctx context.Context, root string, opts ManagedOptio
 }
 
 func (c *Client) runPhase(ctx context.Context, root, task string, opts ManagedOptions, secrets []string) (execx.Result, error) {
-	if !opts.valid(root) || !auth.ValidTaskRevision(opts.Branch, opts.Revision) ||
-		(opts.Environment == "live" && !auth.ValidHTTPSOrigin(opts.TargetURL)) ||
-		(opts.Environment == "preview" && opts.TargetURL != "") {
+	if !opts.valid(root) || !hosting.ValidBranch(opts.Branch) || !hosting.ValidCommit(opts.Revision) ||
+		!hosting.ValidURL(opts.TargetURL) || opts.Timeout <= 0 {
 		return execx.Result{}, newError(CodeDeployFailed, ErrDeployFailed, "Invalid deployment target or revision.", "")
 	}
-	env := opts.env()
 	if task == TaskDeployBuild {
-		env = append(env, "PFLY_CDN_URL="+opts.CDNURL)
-	} else {
-		contract, err := ReadContract(root)
-		if err != nil || !contract.Managed || contract.Repository != opts.Origin+"/git/"+opts.Site+".git" ||
-			!auth.ValidTaskToken(opts.Token) || !auth.ValidTaskOrigin(opts.Origin) {
-			return execx.Result{}, newError(CodeDeployFailed, ErrDeployFailed, "Invalid deployment credentials or site.", "")
-		}
-		env = append(env, "PFLY_API_TOKEN="+opts.Token, "PFLY_API_ORIGIN="+opts.Origin, "PFLY_SITE="+opts.Site)
-		if task == TaskDeployFinalize {
-			env = append(env, "PFLY_UPLOAD_ID="+opts.UploadID)
-		}
+		env := append(opts.env(), "PFLY_CDN_URL="+opts.CDNURL)
+		return c.runDeployTask(ctx, root, task, opts.Timeout, env, secrets)
 	}
-	return c.runDeployTask(ctx, root, task, opts.Timeout, env, secrets)
+	ctx, cancel := withOptionalTimeout(ctx, opts.Timeout)
+	defer cancel()
+	if ctx.Err() != nil {
+		return execx.Result{}, interruptedDeploy(ctx.Err(), "")
+	}
+	contract, err := ReadContract(root)
+	if err != nil {
+		return execx.Result{}, newError(CodeDeployFailed, ErrDeployFailed, "Invalid managed website configuration.", "")
+	}
+	command, upload := "prepare-deploy", ""
+	switch task {
+	case TaskDeployUpload:
+		command = "upload"
+	case TaskDeployFinalize:
+		command, upload = "finalize", opts.UploadID
+	}
+	spec, err := c.takeoff(root, contract, command, opts.Origin, opts.Site, opts.Token, opts.Branch, upload)
+	if err != nil {
+		return execx.Result{}, newError(CodeDeployFailed, ErrDeployFailed, err.Error(), "")
+	}
+	res, err := c.runner.Run(ctx, spec)
+	if ctx.Err() != nil {
+		return res, interruptedDeploy(ctx.Err(), "")
+	}
+	// Never forward raw stdout, stderr or process errors. A failed finalize
+	// may have selected a release before its reply was lost.
+	if res.ExitCode > 0 && task != TaskDeployFinalize {
+		return res, newError(CodeDeployFailed, ErrDeployFailed, "Takeoff "+command+" failed.", "")
+	}
+	if err != nil || res.ExitCode != 0 || res.StdoutTruncated || res.StderrTruncated ||
+		len(res.Stdout) > deployOutputLimit || len(res.Stderr) > deployOutputLimit {
+		return res, invalidPhaseResponse(command)
+	}
+	return res, nil
 }
 
 func invalidPhaseResponse(task string) error {

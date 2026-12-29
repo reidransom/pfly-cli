@@ -13,6 +13,8 @@ func TestTaskCredentialsAndApprovalsStayOutOfDiagnostics(t *testing.T) {
 		"X-R2ware-Publish-Intent: secret-sentinel\n",
 		"https://example.invalid/?grant_id=secret-sentinel&intent_id=secret-sentinel",
 		"task_" + strings.Repeat("x", 32) + secret,
+		"host_" + strings.Repeat("x", 43) + secret,
+		`{"hosting_token":"secret-sentinel"}`,
 	} {
 		if r := Redact(input); strings.Contains(r, secret) || !strings.Contains(r, RedactedPlaceholder) {
 			t.Fatal("task credential was not redacted")

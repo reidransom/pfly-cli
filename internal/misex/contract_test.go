@@ -1,7 +1,6 @@
 package misex
 
 import (
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -51,7 +50,19 @@ func contractRoot(t *testing.T, text string) string {
 	if err := os.WriteFile(filepath.Join(root, "mise.toml"), []byte(text), 0644); err != nil {
 		t.Fatal(err)
 	}
+	if repository, err := ReadRepository(root); err == nil && repository != "" {
+		origin, site, _ := strings.Cut(repository, "/git/")
+		writeTarget(t, root, origin, strings.TrimSuffix(site, ".git"))
+	}
 	return root
+}
+
+func writeTarget(t *testing.T, dir, origin, site string) {
+	t.Helper()
+	cfg := fmt.Sprintf("[takeoff.default]\nsite = %q\nurl = %q\ndirectory = './_site'\n", site, origin)
+	if err := os.WriteFile(filepath.Join(dir, "project.toml"), []byte(cfg), 0644); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestReadRepository(t *testing.T) {
@@ -127,7 +138,7 @@ func TestReadContractDoesNotRunMise(t *testing.T) {
 	url := "https://test.r2ware.dev:8443/git/my-site.git"
 	text := strings.Replace(managedConfig, "https://r2ware.dev/git/test.git", url, 1)
 	managed, err := ReadContract(contractRoot(t, text))
-	if err != nil || !managed.Managed || managed.Repository != url || managed.Fingerprint != fmt.Sprintf("%x", sha256.Sum256([]byte(text))) {
+	if err != nil || !managed.Managed || managed.Repository != url || managed.Fingerprint == "" {
 		t.Fatalf("managed contract = %+v, %v", managed, err)
 	}
 	changed, err := ReadContract(contractRoot(t, text+"# changed\n"))
@@ -174,7 +185,7 @@ func TestInvalidContracts(t *testing.T) {
 		"missing common task":          strings.Replace(genericConfig, "local-status", "status", 1),
 		"generic missing deploy":       commonTasks,
 		"missing assertion":            managedConfig[strings.Index(managedConfig, "[tasks.preview]"):],
-		"partial phases":               strings.Replace(managedConfig, "deploy-upload", "other", 1),
+		"missing build":                strings.Replace(managedConfig, "deploy-build", "other", 1),
 		"assertion with single deploy": "[env]\nPFLY_REPOSITORY = 'https://r2ware.dev/git/test.git'\n" + genericConfig,
 		"mixed deployments":            managedConfig + "[tasks.deploy]\nrun = 'true'\n",
 		"external source":              strings.Replace(genericConfig, "[tasks.deploy]", "[tasks.deploy]\nfile = './deploy'", 1),

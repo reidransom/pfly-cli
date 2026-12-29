@@ -90,7 +90,7 @@ func (c *Client) RunDeploy(ctx context.Context, repoRoot string, opts DeployOpti
 	return result, nil
 }
 
-// Redact both ambient credentials and grant material, including values
+// Redact both ambient credentials and private tokens, including values
 // deliberately withheld from this process. Require suffix-matched names and a
 // minimum length for heuristic ambient variables so non-secret config flags
 // (for example *_TOKEN_STORAGE=1) do not corrupt output or trigger false
@@ -158,9 +158,7 @@ func (c *Client) runDeployTask(ctx context.Context, root, task string, timeout t
 	if cause := runCtx.Err(); cause != nil {
 		return res, interruptedDeploy(cause, detail)
 	}
-	// A failed finalize may already have selected a release. Only a complete
-	// success response can establish its outcome.
-	if res.ExitCode > 0 && task != TaskDeployFinalize {
+	if res.ExitCode > 0 {
 		return res, newError(CodeDeployFailed, ErrDeployFailed, "The deployment task failed.", detail)
 	}
 	if err != nil || res.ExitCode != 0 || (res.StdoutTruncated && task != TaskDeployBuild) {

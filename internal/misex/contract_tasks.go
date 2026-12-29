@@ -44,9 +44,8 @@ func (p *project) checkEnv(value any) error {
 	return nil
 }
 
-// A grant is inherited by every dependency of its task. Hosting tasks must
-// therefore be leaves. Local tasks may share ordinary uncredentialed helpers,
-// but no task may dispatch another phase or resolve a task from elsewhere.
+// Tasks may share local helpers, but cannot dispatch another workflow task,
+// including a legacy transport task, or resolve tasks from elsewhere.
 func (p *project) checkDependencies() error {
 	visiting, done := map[string]bool{}, map[string]bool{}
 	var visit func(string) error
@@ -74,7 +73,7 @@ func (p *project) checkDependencies() error {
 			}
 		}
 		if p.Managed && len(edges) > 0 && (name == TaskRemoteStatus || isPhase(name) && name != TaskDeployBuild) {
-			return invalidContract("Credentialed website tasks cannot run other tasks.")
+			return invalidContract("Legacy hosting tasks cannot run other tasks.")
 		}
 		for _, edge := range edges {
 			switch e := edge.(type) {
