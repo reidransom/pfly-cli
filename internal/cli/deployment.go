@@ -41,10 +41,6 @@ func (w *lockedWorkspace) prepareDeploy(ctx context.Context) error {
 	return w.verifyContract()
 }
 
-func (w *lockedWorkspace) verifyDeploy(ctx context.Context, expected gitx.Snapshot) error {
-	return w.git.VerifyDeploy(ctx, w.root, expected)
-}
-
 func (r *deploymentReport) recordSaveFailure(err error, action string) {
 	if errors.Is(err, gitx.ErrGitCommand) {
 		r.Recovery = "Review the changes in your workspace and resolve the reported problem before " + action + " again."
@@ -77,8 +73,6 @@ func deploymentMessage(command string, cause error, code string) string {
 		return ""
 	}
 	switch code {
-	case "approval_unavailable":
-		return "Could not verify publication approval. Run pfly login to sign in again, then review the publication plan again. If the problem continues, ask the developer to check the sign-in tools."
 	case gitx.CodePushDestination:
 		var gitErr *gitx.Error
 		if command == "publish" && !errors.As(cause, &gitErr) {
@@ -123,8 +117,8 @@ func (r deploymentReport) render(p *output.Printer, command string, err error) e
 			if errors.As(err, &taskErr) {
 				failure.Message, failure.Details = taskErr.Message, taskErr.Details
 			}
-		case gitx.CodeInvalidBranchName, gitx.CodeDetachedHead:
-			failure.Message, failure.Details = "Open a non-live working version before continuing.", ""
+		case gitx.CodeDetachedHead:
+			failure.Message, failure.Details = "Use Git to put your edits on a branch before continuing.", ""
 		case gitx.CodeAccessDenied:
 			failure.Message, failure.Details = "You do not have permission to save changes online.", ""
 		case gitx.CodeSyncRequired:

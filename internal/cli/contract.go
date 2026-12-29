@@ -3,10 +3,22 @@ package cli
 import (
 	"context"
 	"errors"
+	"strings"
 
+	"github.com/reidransom/pfly-cli/internal/auth"
 	"github.com/reidransom/pfly-cli/internal/gitx"
 	"github.com/reidransom/pfly-cli/internal/misex"
 )
+
+// The literal managed assertion must match both effective HTTPS URLs. A
+// different transport must never silently fall back to a generic deployment.
+func managedTarget(dest, repository string) (gitx.RepoTarget, error) {
+	origin, site, ok := strings.Cut(dest, "/git/")
+	if !ok || dest != repository || !auth.ValidDashOrigin(origin) || !auth.ValidRepositoryPath("/git/"+site) {
+		return gitx.RepoTarget{}, NewError(gitx.CodePushDestination, "Use the HTTPS checkout that matches PFLY_REPOSITORY in the website's root mise.toml.")
+	}
+	return gitx.ParseRepoTarget(dest, "")
+}
 
 func websiteRemoteChanged() error {
 	return WrapError(gitx.CodeWorkspaceChanged, "The website remote changed. Review the destination before continuing.", gitx.ErrWorkspaceChanged)

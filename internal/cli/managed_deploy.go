@@ -5,110 +5,151 @@ import (
 	"errors"
 	"time"
 
-	"github.com/reidransom/pfly-cli/internal/auth"
 	"github.com/reidransom/pfly-cli/internal/gitx"
+	"github.com/reidransom/pfly-cli/internal/hosting"
 	"github.com/reidransom/pfly-cli/internal/misex"
 )
 
-func taskExchangeError(action string, err error) error {
-	switch {
-	case errors.Is(err, auth.ErrTaskSignedOut):
-		return NewError("task_signed_out", "Sign in with pfly login before deploying this website.")
-	case errors.Is(err, auth.ErrTaskDenied):
-		return NewError("task_denied", "The server denied "+action+". Check the reviewed revision and your access.")
-	case errors.Is(err, auth.ErrTaskUnknown), errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-		return NewError("task_unverified", "Could not verify "+action+". Check the website status before starting a new deployment.")
-	default:
-		return NewError("task_unavailable", "Could not request "+action+". Check the Git credential helper and repository configuration.")
-	}
-}
-
-// share and publish enter here only after verifying the pushed branch. Keep
-// one deadline through the helper and all project commands, including waits.
-func (w *lockedWorkspace) deploy(ctx context.Context, expected gitx.Snapshot, intent string, opts misex.DeployOptions) (misex.DeployResult, error) {
-	var result misex.DeployResult
-	ctx, stop := context.WithTimeout(ctx, opts.Timeout)
-	defer stop()
-	_, target, err := w.bind(ctx, expected)
-	if err != nil {
-		return result, err
-	}
-	if !w.contract.Managed {
-		return w.mise.RunDeploy(ctx, w.root, opts)
-	}
-	if opts.Branch != expected.Branch || opts.Revision != expected.Revision {
-		return result, approvalStale()
-	}
-	repository := "/git/" + target.Slug + ".git"
-	grant, err := w.manager.TaskToken(ctx, target.Origin, auth.TaskRequest{
-		Task: "deploy", RepositoryPath: repository, Branch: expected.Branch,
-		Revision: expected.Revision, Environment: opts.Environment, TargetURL: opts.TargetURL, IntentID: intent,
-	})
-	if err != nil {
-		return result, taskExchangeError("deployment access", err)
-	}
-	ctx, expire := context.WithDeadline(ctx, time.Unix(grant.ExpiresAt, 0))
-	defer expire()
-	phase := misex.ManagedOptions{DeployOptions: opts, Token: grant.Token, Origin: target.Origin, Site: target.Slug,
-		Secrets: []string{grant.Token, grant.GrantID, intent}}
-	if err = w.checkPhase(ctx, expected, false); err != nil {
-		return result, err
-	}
-	phase.CDNURL, err = w.mise.RunPrepare(ctx, w.root, phase)
-	if err != nil {
-		return result, err
-	}
-	if err = w.checkPhase(ctx, expected, false); err != nil {
-		return result, err
-	}
-	build := phase
-	build.Token = ""
-	if err = w.mise.RunBuild(ctx, w.root, build); err != nil {
-		return result, err
-	}
-	if err = w.checkPhase(ctx, expected, false); err != nil {
-		return result, err
-	}
-	result, err = w.mise.RunUpload(ctx, w.root, phase)
-	if err != nil {
-		return result, err
-	}
-	phase.UploadID = result.UploadID
-	if err = w.checkPhase(ctx, expected, true); err != nil {
-		return result, err
-	}
-	err = w.manager.ConfirmTask(ctx, target.Origin, auth.TaskConfirmation{
-		GrantID: grant.GrantID, UploadID: phase.UploadID, RepositoryPath: repository,
-		Branch: expected.Branch, Revision: expected.Revision,
-	})
-	if err != nil {
-		return result, taskExchangeError("deployment confirmation", err)
-	}
-	if err = w.checkPhase(ctx, expected, false); err != nil {
-		return result, err
-	}
-	final, err := w.mise.RunFinalize(ctx, w.root, phase)
-	// Even a lost finalize response has a known, already confirmed upload.
-	final.UploadID = phase.UploadID
-	if err != nil {
-		final.OperationID = firstNonEmpty(result.OperationID, final.OperationID)
-		final.ManifestID = firstNonEmpty(result.ManifestID, final.ManifestID)
-	}
-	return final, err
-}
-
-func (w *lockedWorkspace) checkPhase(ctx context.Context, expected gitx.Snapshot, checkTip bool) error {
-	if ctx.Err() != nil {
-		return NewError("deployment_interrupted", "Deployment stopped or its authorization expired.")
-	}
-	if err := w.verifyContract(); err != nil {
+// A hosting key is never a Git ref. This step also precedes creation of a
+// missing preview: a failed push must not allocate a destination.
+func (w *lockedWorkspace) syncForDeploy(ctx context.Context, r *deploymentReport, s gitx.Snapshot) error {
+	if _, _, err := w.bind(ctx, s); err != nil {
 		return err
 	}
-	if checkTip {
-		if err := w.git.VerifyDeploy(ctx, w.root, expected); err != nil {
-			return err
-		}
+	var err error
+	r.Push, err = w.git.SyncCheckout(ctx, w.root, s)
+	if err == nil {
 		return w.verifyContract()
 	}
-	return w.git.VerifyLocal(ctx, w.root, expected)
+	switch {
+	case errors.Is(err, gitx.ErrSyncRequired):
+		r.Recovery = "Run pfly sync and review your changes before trying again."
+	case errors.Is(err, gitx.ErrAccessDenied):
+		r.Recovery = "Run pfly login or ask the website owner for permission to save changes online."
+	case errors.Is(err, gitx.ErrPushUnknown):
+		r.Recovery = "Check the online version and your connection before trying again."
+	default:
+		r.Recovery = "Check your checkout and website remote before trying again."
+	}
+	return err
+}
+
+func (w *lockedWorkspace) deploy(ctx context.Context, r *deploymentReport, s gitx.Snapshot, dest hosting.Selection, opts misex.DeployOptions) error {
+	ctx, cancel := context.WithTimeout(ctx, opts.Timeout)
+	defer cancel()
+	if _, _, err := w.bind(ctx, s); err != nil {
+		return err
+	}
+	if !w.contract.Managed {
+		result, err := w.mise.RunDeploy(ctx, w.root, opts)
+		if err == nil && opts.Environment == "live" && canonicalLiveURL(result.URL) != opts.TargetURL {
+			err = NewError(misex.CodeDeployUnverified, "The published address did not match the reviewed Live Website.")
+		}
+		r.recordDeploy(result, err)
+		return err
+	}
+	if dest.State != "ready" || (opts.Environment == "live") != (dest.Branch == gitx.DefaultLiveBranch) {
+		return approvalStale()
+	}
+	opts.Branch, opts.TargetURL, opts.Revision = dest.Branch, dest.URL, s.Revision
+	var result misex.DeployResult
+	finalizing := false
+	err := w.git.WithBuildTree(ctx, w.root, s, func(root string) error {
+		if err := w.checkBuildContract(root); err != nil {
+			return err
+		}
+		if err := w.mise.PrepareWorkspace(ctx, root); err != nil {
+			return err
+		}
+		client, err := w.hostingClient(ctx, s)
+		if err != nil {
+			return err
+		}
+		if err := checkSelection(ctx, client, dest); err != nil {
+			return err
+		}
+		phase := misex.ManagedOptions{DeployOptions: opts, Origin: client.Origin, Site: client.Site, Token: client.Token}
+		phase.CDNURL, err = w.mise.RunPrepare(ctx, root, phase)
+		if err != nil {
+			return err
+		}
+		phase.Token = ""
+		if err := w.checkBuildContract(root); err != nil {
+			return err
+		}
+		if err := w.git.VerifyCheckout(ctx, w.root, s); err != nil {
+			return err
+		}
+		if err := w.mise.RunBuild(ctx, root, phase); err != nil {
+			return err
+		}
+		if err := w.checkBuildContract(root); err != nil {
+			return err
+		}
+		client, err = w.hostingClient(ctx, s)
+		if err != nil {
+			return err
+		}
+		if err := w.git.VerifyLocal(ctx, w.root, s); err != nil {
+			return err
+		}
+		phase.Token = client.Token
+		result, err = w.mise.RunUpload(ctx, root, phase)
+		if err != nil {
+			return err
+		}
+		phase.UploadID = result.UploadID
+		client, err = w.hostingClient(ctx, s)
+		if err != nil {
+			return err
+		}
+		if err := checkSelection(ctx, client, dest); err != nil {
+			return err
+		}
+		if err := w.git.VerifyCheckout(ctx, w.root, s); err != nil {
+			return err
+		}
+		if err := w.checkBuildContract(root); err != nil {
+			return err
+		}
+		phase.Token = client.Token
+		finalizing = true
+		final, err := w.mise.RunFinalize(ctx, root, phase)
+		final.UploadID = phase.UploadID
+		if err != nil {
+			final.OperationID = firstNonEmpty(final.OperationID, result.OperationID)
+			final.ManifestID = firstNonEmpty(final.ManifestID, result.ManifestID)
+		}
+		result = final
+		return err
+	})
+	r.recordDeploy(result, err)
+	if err != nil && !finalizing && !errors.Is(err, misex.ErrDeployUnverified) {
+		r.Deploy = "failed"
+		r.LiveWebsiteChanged = new(bool)
+	}
+	return err
+}
+
+func (w *lockedWorkspace) checkBuildContract(root string) error {
+	contract, err := misex.ReadContract(root)
+	if err != nil {
+		return err
+	}
+	if contract != w.contract {
+		return approvalStale()
+	}
+	return w.verifyContract()
+}
+
+func sameDestination(a, b hosting.Selection) bool {
+	return a.Site == b.Site && a.Branch == b.Branch && a.Name == b.Name && a.URL == b.URL && b.State == "ready"
+}
+
+func checkSelection(ctx context.Context, client *hosting.Client, expected hosting.Selection) error {
+	current, err := client.Selection(ctx, expected.Branch)
+	if err != nil || !sameDestination(expected, current) || current.Generation != expected.Generation {
+		return NewError("destination_changed", "Could not verify the original hosting destination and generation. Check pfly status before continuing.")
+	}
+	return nil
 }

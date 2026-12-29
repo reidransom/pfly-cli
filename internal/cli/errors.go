@@ -139,8 +139,6 @@ func (d *humanError) workspaceGuidance(command string, cause error, code string)
 	case gitx.CodeDirtyWorktree:
 		d.message = "Your website has unsaved local changes."
 		switch command {
-		case "open", "preview":
-			next = "Save or set aside your edits before switching working versions."
 		case "sync":
 			next = "Save your edits before syncing."
 		case "publish":
@@ -149,13 +147,12 @@ func (d *humanError) workspaceGuidance(command string, cause error, code string)
 			next = "Review your edits before trying again."
 		}
 	case gitx.CodeInvalidBranchName:
-		if command == "open" || command == "preview" {
-			next = "Choose a non-live name such as preview."
-			break
-		}
-		fallthrough
+		next = "Choose a valid working version."
 	case gitx.CodeDetachedHead:
-		d.message = "Open a non-live working version before continuing."
+		d.message = "Use Git to check out a branch before continuing."
+		if command == "share" || command == "publish" {
+			d.message = "Use Git to put your edits on a branch before continuing."
+		}
 	case gitx.CodeWorkspaceBusy:
 		d.message = "Another website operation is running. Try again when it finishes."
 	case gitx.CodeOperationInProgress:
@@ -164,10 +161,6 @@ func (d *humanError) workspaceGuidance(command string, cause error, code string)
 		}
 	case gitx.CodeWorkspaceChanged:
 		d.message = "The workspace changed unexpectedly. Check pfly status before trying again."
-	case gitx.CodeDefaultBranchMismatch:
-		d.message = "The live version is misconfigured. Ask the developer to finish setting up the website."
-	case gitx.CodeRemoteMainMissing:
-		d.message = "The live version is missing online. Ask the developer to finish setting up the website."
 	case gitx.CodePushDestination:
 		d.message = "The online address is misconfigured. Ask the developer to check the website setup."
 	case gitx.CodeNoOrigin:

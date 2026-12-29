@@ -912,15 +912,11 @@ func TestWorkspaceGuidance(t *testing.T) {
 		err     error
 		want    string
 	}{
-		{"open", git(gitx.CodeDirtyWorktree), "Save or set aside your edits"},
-		{"preview", git(gitx.CodeInvalidBranchName), "Invalid working version name. Choose a non-live name"},
-		{"sync", git(gitx.CodeInvalidBranchName), "Open a non-live working version"},
-		{"share", git(gitx.CodeDetachedHead), "Open a non-live working version"},
+		{"sync", git(gitx.CodeDetachedHead), "check out a branch"},
+		{"share", git(gitx.CodeDetachedHead), "put your edits on a branch"},
 		{"sync", git(gitx.CodeWorkspaceBusy), "Try again when it finishes"},
 		{"share", git(gitx.CodeOperationInProgress), "Ask the developer to inspect the workspace"},
 		{"publish", git(gitx.CodeWorkspaceChanged), "Check pfly status"},
-		{"sync", git(gitx.CodeDefaultBranchMismatch), "misconfigured. Ask the developer to finish"},
-		{"share", git(gitx.CodeRemoteMainMissing), "missing online. Ask the developer to finish"},
 		{"publish", git(gitx.CodePushDestination), "misconfigured. Ask the developer to check"},
 		{"share", git(gitx.CodeNoOrigin), "missing. Ask the developer to check"},
 		{"publish", git(gitx.CodeIdentityMissing), "name and email to save changes. Run pfly login"},
@@ -946,12 +942,10 @@ func TestWorkspaceGuidance(t *testing.T) {
 func TestWorkspaceRefusals(t *testing.T) {
 	const dirty = "Your website has unsaved local changes."
 	const save = "Save the changes in your workspace before continuing."
-	const switchDetails = "save, commit, or discard your local changes before switching branches"
 	const missing = "Ask the developer to add a deployment task to the website configuration."
 	for _, tc := range []struct {
 		args, code, message, details, action string
 	}{
-		{"preview --branch preview", gitx.CodeDirtyWorktree, dirty, switchDetails, "Save or set aside your edits before switching working versions"},
 		{"sync", gitx.CodeDirtyWorktree, dirty, save, "Save your edits before syncing"},
 		{"publish --confirm", gitx.CodeDirtyWorktree, dirty, save, "Run pfly publish to review a new publication plan"},
 		{"share", misex.CodeMiseTasksFailed, "Could not inspect website tasks.", missing, "Ask the developer to update the website configuration"},
