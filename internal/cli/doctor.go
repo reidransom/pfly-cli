@@ -58,7 +58,7 @@ func newDoctorCommand(app *App) *cobra.Command {
 			doc := doctor.New(doctor.Options{
 				Git: g, Mise: m,
 				RemoteStatus: func(ctx context.Context, root string, snapshot gitx.Snapshot, contract misex.Contract, timeout time.Duration) (misex.RemoteStatusResult, error) {
-					return remoteStatus(ctx, g, m, manager, root, snapshot, contract, "", timeout)
+					return app.remoteStatus(ctx, g, m, manager, root, snapshot, contract, "", "", timeout)
 				},
 			})
 			report := doc.Run(ctx, targetDir, timeout)

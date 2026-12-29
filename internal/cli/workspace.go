@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"net/http"
 	"os"
 
 	"github.com/reidransom/pfly-cli/internal/auth"
@@ -17,6 +18,7 @@ type lockedWorkspace struct {
 	mise        *misex.Client // nil if unavailable
 	env         []string
 	manager     *auth.Manager
+	transport   http.RoundTripper
 	contract    misex.Contract
 	remote      string
 	destination string
@@ -50,7 +52,7 @@ func (a *App) lockWorkspace(ctx context.Context, dir string) (*lockedWorkspace, 
 	if err != nil {
 		return nil, translateError(err, gitx.CodeGitCommand, "Could not lock the website workspace.")
 	}
-	w := &lockedWorkspace{File: lock, root: root, git: g, env: env}
+	w := &lockedWorkspace{File: lock, root: root, git: g, env: env, transport: a.hostingTransport}
 	w.manager = auth.New(auth.Options{Runner: a.Runner, Printer: a.Printer, GOOS: a.GOOS, Env: env})
 	if tools.MisePath != "" {
 		w.mise = misex.New(misex.Options{Runner: a.Runner, Printer: a.Printer, MisePath: tools.MisePath, Env: env})

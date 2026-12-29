@@ -20,10 +20,10 @@ import (
 
 func TestOnlineSource(t *testing.T) {
 	for ref, want := range map[string]string{
-		"origin/main":        "Live Website",
+		"origin/main":        "online copy of main",
 		"origin/draft":       "online copy of draft",
 		"origin/pages/about": "online copy of pages/about",
-		"pfly/main":          "Live Website",
+		"pfly/main":          "online copy of main",
 		"pfly/draft":         "online copy of draft",
 		"pfly/pages/about":   "online copy of pages/about",
 		"pfly/":              "pfly/",
@@ -159,13 +159,13 @@ func TestStatusWorkspaceAndHosting(t *testing.T) {
 	path, _ := auth.StorePath(home, "")
 	store := auth.NewStore(path)
 	stamp := time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)
-	if err := store.Upsert(auth.DefaultOrigin, auth.Account{Scope: auth.ScopePublish}); err != nil {
+	if err := store.Upsert(auth.DefaultOrigin, auth.Account{UpdatedAt: stamp}); err != nil {
 		t.Fatal(err)
 	}
-	if got := readStatus(t, repo, env); got.Auth.Scope != auth.ScopeUnknown || got.Partial {
+	if got := readStatus(t, repo, env); !got.Auth.UpdatedAt.IsZero() || got.Partial {
 		t.Fatalf("unrelated account: %+v", got)
 	}
-	if err := store.Upsert("https://site.test", auth.Account{Scope: auth.ScopePreview, UpdatedAt: stamp, Name: "private-name"}); err != nil {
+	if err := store.Upsert("https://site.test", auth.Account{UpdatedAt: stamp, Name: "private-name"}); err != nil {
 		t.Fatal(err)
 	}
 	before, err := os.ReadFile(path)
@@ -180,10 +180,10 @@ func TestStatusWorkspaceAndHosting(t *testing.T) {
 	got := readStatus(t, filepath.Dir(repo), env, "--dir", "site/pages", "--verbose")
 	g := got.Git
 	if got.Partial || len(got.Warnings) != 0 || g.Dirty || *g.Branch != "draft" || g.Revision != runGitOrFail(t, env, repo, "rev-parse", "HEAD") ||
-		g.UpstreamExists || *g.ComparisonRef != "origin/main" || *g.Ahead != 1 || *g.Behind != 0 {
+		g.UpstreamExists || g.ComparisonRef != nil || g.Ahead != nil || g.Behind != nil {
 		t.Fatalf("unexpected snapshot %+v, warnings %+v", g, got.Warnings)
 	}
-	if got.Auth.Scope != auth.ScopePreview || !got.Auth.UpdatedAt.Equal(stamp) ||
+	if !got.Auth.UpdatedAt.Equal(stamp) ||
 		!got.LocalPreview.Running || got.LocalPreview.URL != "http://localhost:4000" ||
 		got.SharedPreview.Branch != "fallback" || got.SharedPreview.URL != "https://preview.test" || !*got.SharedPreview.Deployed || got.SharedPreview.DeployedAt == "" ||
 		got.LiveWebsite.Branch != "main" || got.LiveWebsite.URL != "https://site.test" || *got.LiveWebsite.Deployed {
@@ -191,7 +191,7 @@ func TestStatusWorkspaceAndHosting(t *testing.T) {
 	}
 	code, out, diag := runStatus(t, repo, env)
 	if code != 0 || diag != "" || !strings.Contains(out, "Saved revision: "+g.Revision[:7]+"\n") ||
-		!strings.Contains(out, "No online copy of this working version is known.\nCompared with the last known Live Website: 1 ahead, 0 behind.\n") ||
+		!strings.Contains(out, "No online copy of this working version is known.\n") || strings.Contains(out, "Compared with") ||
 		!strings.Contains(out, "Shared Preview: fallback (shared) https://preview.test\nLive Website: main (not published) https://site.test\n") ||
 		strings.Contains(out, g.Revision) || strings.Contains(out, "origin/") {
 		t.Fatalf("unexpected human output: %s %s", out, diag)
@@ -217,7 +217,7 @@ func TestStatusWorkspaceAndHosting(t *testing.T) {
 		t.Fatal(err)
 	}
 	got = readStatus(t, repo, env)
-	if !got.Partial || got.Warnings[0].Section != "auth" || got.Auth.Scope != auth.ScopeUnknown || got.LiveWebsite == nil || got.LocalPreview == nil {
+	if !got.Partial || got.Warnings[0].Section != "auth" || !got.Auth.UpdatedAt.IsZero() || got.LiveWebsite == nil || got.LocalPreview == nil {
 		t.Fatalf("invalid account: %+v", got)
 	}
 }
@@ -316,7 +316,7 @@ func TestStatusUnavailableToolsAndDetachedWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 	got = readStatus(t, repo, execx.MergeEnv(env, "PATH="+bin))
-	if !got.Partial || got.Git.Revision == "" || got.LocalPreview != nil || got.LiveWebsite != nil || len(got.Warnings) < 2 || got.Warnings[1].Code != "mise_missing" {
+	if !got.Partial || got.Git.Revision == "" || got.LocalPreview != nil || got.LiveWebsite != nil || len(got.Warnings) < 2 || got.Warnings[0].Code != "mise_missing" {
 		t.Fatalf("missing task runner: %+v", got)
 	}
 }

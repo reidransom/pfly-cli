@@ -1,362 +1,236 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/reidransom/pfly-cli/internal/auth"
 	"github.com/reidransom/pfly-cli/internal/execx"
-	"github.com/reidransom/pfly-cli/internal/gitx"
 	"github.com/reidransom/pfly-cli/internal/misex"
 )
 
 const (
-	statusUpload        = "da69c16d-5877-4531-842c-275bd05667a3"
-	statusOperation     = "2bc48fe4-a1a1-48fc-9267-b93fa7268d31"
-	statusRequest       = "task-token --json https://team.r2ware.dev " + `{"task":"remote-status","repository_path":"/git/site.git"}` + "\n"
-	statusUploadRequest = "task-token --json https://team.r2ware.dev " + `{"task":"remote-status","repository_path":"/git/site.git","upload_id":"` + statusUpload + `"}` + "\n"
+	serviceOrigin   = "https://team.r2ware.dev"
+	statusUpload    = "da69c16d-5877-4531-842c-275bd05667a3"
+	statusOperation = "2bc48fe4-a1a1-48fc-9267-b93fa7268d31"
+	managedConfig   = `[env]
+PFLY_REPOSITORY = "https://team.r2ware.dev/git/site.git"
+[tasks.preview]
+run = '''echo '{"url":"http://localhost:4000"}' '''
+[tasks.local-status]
+run = '''echo '{"running":true,"url":"http://localhost:4000"}' '''
+[tasks.deploy-build]
+run = '''mkdir _site && cp index.html _site/'''
+`
 )
 
-const statusManagedConfig = `[env]
-PFLY_REPOSITORY = "https://team.r2ware.dev/git/site.git"
-
-[tasks.preview]
-run = '''
-set -e
-test -z "$PFLY_API_TOKEN$PFLY_BRANCH$PFLY_UPLOAD_ID$PFLY_API_ORIGIN$PFLY_SITE"
-echo '{"url":"LOCAL_URL"}'
-'''
-[tasks.local-status]
-run = '''
-set -e
-test -z "$PFLY_API_TOKEN$PFLY_BRANCH$PFLY_UPLOAD_ID$PFLY_API_ORIGIN$PFLY_SITE"
-test -z "$DASH_API_TOKEN$TAKEOFF_API_TOKEN$OTHER_HOST_TOKEN$R2WARE_PUBLISH_INTENT"
-echo '{"running":true,"url":"LOCAL_URL"}'
-'''
-[tasks.remote-status]
-run = '''
-set -e
-echo "${PFLY_BRANCH-absent} ${PFLY_UPLOAD_ID-absent}" >> "$HOME/checks"
-test "$PFLY_API_ORIGIN" = https://team.r2ware.dev
-test "$PFLY_SITE" = site
-test "$PFLY_API_TOKEN" = "private-read-$(grep -c task-token "$HOME/requests")"
-test -z "$PFLY_GRANT_ID$PFLY_REVISION$PFLY_TARGET_URL$PFLY_ENVIRONMENT$PFLY_CDN_URL"
-test -z "$DASH_API_TOKEN$TAKEOFF_API_TOKEN$OTHER_HOST_TOKEN$R2WARE_PUBLISH_INTENT"
-echo "$PFLY_API_TOKEN" >&2
-printf '{"shared_preview":{"branch":"%s","url":"https://preview.test","deployed":true,"state":"ready"},"live_website":{"branch":"main","url":"https://site.test","deployed":false,"state":"ready"}' "${PFLY_BRANCH:-preview}"
-if test -n "$PFLY_UPLOAD_ID" && test -f "$HOME/evidence"; then
-  printf ',"outcome":'
-  cat "$HOME/evidence"
-fi
-echo '}'
-'''
-[tasks.deploy-prepare]
-run = 'touch "$HOME/deployed"'
-[tasks.deploy-build]
-run = 'touch "$HOME/deployed"'
-[tasks.deploy-upload]
-run = 'touch "$HOME/deployed"'
-[tasks.deploy-finalize]
-run = 'touch "$HOME/deployed"'
-`
-
-const readHelper = `#!/bin/sh
-set -eu
-printf '%s %s\n' "$*" "$(cat)" >> "$HOME/requests"
-test "$1" = task-token
-test "$R2WARE_GIT_NO_BROWSER" = 1
-test "$GIT_TERMINAL_PROMPT" = 0
-test -z "${PFLY_API_TOKEN-}${DASH_API_TOKEN-}${TAKEOFF_API_TOKEN-}${R2WARE_PUBLISH_INTENT-}"
-if test -f "$HOME/signed-out"; then
-  echo "r2ware: not signed in" >&2
-  exit 1
-fi
-if test -f "$HOME/change"; then
-  sh "$HOME/change"
-fi
-printf '{"token":"private-read-%s","grant_id":"dc70507a-531d-4c75-ac29-da21e04ab0db","expires_at":%d}' "$(grep -c task-token "$HOME/requests")" "$(($(date +%s)+29))"
-`
-
-type statusWorkspace struct {
-	t          *testing.T
-	home, repo string
-	env        []string
+// Use real local Git refs and mise. Only the service boundary is substituted:
+// advertise the bare repository's HTTPS identity, never route a push over HTTP.
+type hostingFixture struct {
+	execx.Runner
+	*shareFixture
+	website string
+	token   string
+	tokens  int
+	helper  func()
+	serve   http.HandlerFunc
+	takeoff func(execx.Spec) execx.Result
 }
 
-func (w statusWorkspace) write(name, data string) {
-	w.t.Helper()
-	if err := os.WriteFile(filepath.Join(w.home, name), []byte(data), 0700); err != nil {
-		w.t.Fatal(err)
-	}
-}
-
-func (w statusWorkspace) checkFile(name, want string) {
-	w.t.Helper()
-	got, err := os.ReadFile(filepath.Join(w.home, name))
-	if want == "" && os.IsNotExist(err) {
-		return
-	}
-	if err != nil || want == "" || string(got) != want {
-		w.t.Fatalf("%s: got %q %v, want %q", name, got, err, want)
-	}
-}
-
-func managedStatusWorkspace(t *testing.T, localURL string) statusWorkspace {
-	t.Helper()
-	requireRealGitAndMise(t)
-	w := statusWorkspace{t: t, home: t.TempDir()}
-	w.env = execx.MergeEnv(isolatedToolEnv(t, w.home), "PATH="+w.home+":"+os.Getenv("PATH"),
-		"DASH_API_TOKEN=private-ambient", "TAKEOFF_API_TOKEN=private-ambient", "OTHER_HOST_TOKEN=private-ambient",
-		"PFLY_API_TOKEN=private-ambient", "R2WARE_PUBLISH_INTENT=private-ambient", "PFLY_GRANT_ID=private-ambient",
-		"PFLY_BRANCH=inherited", "PFLY_UPLOAD_ID=inherited", "PFLY_SITE=inherited")
-	w.write("git-credential-r2ware", readHelper)
-	// No service is contacted. Doctor alone should read the advertised main tip.
-	git, _ := exec.LookPath("git")
-	w.write("git", `#!/bin/sh
-if test "$1" = ls-remote; then
-  echo "$*" >> "$HOME/probes"
-  printf '1111111111111111111111111111111111111111\trefs/heads/main\n'
-  exit 0
-fi
-exec "`+git+`" "$@"
-`)
-	w.repo = createLocalFixtureRepo(t, w.env, strings.ReplaceAll(statusManagedConfig, "LOCAL_URL", localURL))
-	runGitOrFail(t, w.env, w.repo, "remote", "add", "origin", "https://team.r2ware.dev/git/site.git")
-	runGitOrFail(t, w.env, w.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
-	runGitOrFail(t, w.env, w.repo, "switch", "-c", "design")
-	if err := misex.New(misex.Options{Env: w.env}).TrustRoot(t.Context(), w.repo); err != nil {
+func newHostingFixture(t *testing.T, branch string) *hostingFixture {
+	f := newShareFixture(t, branch)
+	f.write("mise.toml", managedConfig)
+	f.write("project.toml", "[takeoff.default]\nurl = \""+serviceOrigin+"\"\nsite = \"site\"\ndirectory = \"./_site\"\ncdn_prefixes = []\n")
+	f.git("add", ".")
+	f.git("commit", "-m", "Configure hosting")
+	if err := misex.New(misex.Options{Env: f.env}).TrustRoot(t.Context(), f.dir); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { w.checkFile("deployed", "") })
-	return w
+	state, _ := execx.EnvValue(f.env, "XDG_STATE_HOME")
+	path, _ := auth.StorePath("", state)
+	if err := auth.NewStore(path).Upsert(serviceOrigin, auth.Account{Name: "Test User", Email: "test@example.com", UpdatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	return &hostingFixture{shareFixture: f, website: f.bare}
 }
+
+func (f *hostingFixture) LookPath(name string) (string, error) {
+	switch name {
+	case "git-credential-r2ware", "takeoff":
+		return "/usr/bin/" + name, nil
+	}
+	return f.Runner.LookPath(name)
+}
+
+func (f *hostingFixture) Run(ctx context.Context, s execx.Spec) (execx.Result, error) {
+	env := strings.Join(execx.MergeEnv(s.Env, s.ExtraEnv...), "\n")
+	if strings.Contains(strings.Join(s.Args, " "), "host_") {
+		f.t.Fatal("credential in argv")
+	}
+	switch filepath.Base(s.Name) {
+	case "git-credential-r2ware":
+		if !slices.Contains(s.Args, "hosting-token") || !slices.Contains(s.Args, serviceOrigin) {
+			f.t.Fatalf("unexpected helper command: %s", s.Args)
+		}
+		if f.helper != nil {
+			f.helper()
+		}
+		f.tokens++
+		f.token = fmt.Sprintf("host_%043d", f.tokens)
+		return execx.Result{Stdout: fmt.Sprintf(`{"origin":%q,"token":%q,"name":"Test User","email":"test@example.com","expires_at":%d}`, serviceOrigin, f.token, time.Now().Add(time.Hour).Unix())}, nil
+	case "takeoff":
+		if f.takeoff == nil || f.token == "" || !strings.Contains(env, "="+f.token) {
+			f.t.Fatalf("unexpected or unauthenticated transfer %s", s.Args)
+		}
+		return f.takeoff(s), nil
+	}
+	if strings.Contains(env, "host_0000") || slices.Contains(s.Args, "remote-status") {
+		f.t.Fatal("unexpected remote task or credential leak")
+	}
+	res, err := f.Runner.Run(ctx, s)
+	if err == nil && slices.Contains(s.Args, "get-url") && res.Stdout == f.website+"\n" {
+		res.Stdout = serviceOrigin + "/git/site.git\n"
+	}
+	return res, err
+}
+
+func (f *hostingFixture) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Scheme+"://"+req.Host != serviceOrigin || f.token == "" || req.Header.Get("Authorization") != "Bearer "+f.token || req.Header.Get("X-Website-Protocol-Version") != "1" || f.serve == nil {
+		f.t.Fatalf("unexpected hosting request %s", req.URL)
+	}
+	w := httptest.NewRecorder()
+	w.Header().Set("Content-Type", "application/json")
+	f.serve(w, req)
+	return w.Result(), nil
+}
+
+func (f *hostingFixture) invoke(args ...string) (int, string, string) {
+	f.t.Helper()
+	browser, svc := &spyBrowser{}, &spyAuthService{}
+	app, out, diag := newIsolatedApp(f.env, f.dir, browser, svc)
+	if f.Runner == nil {
+		f.Runner = app.Runner
+	}
+	app.Runner, app.hostingTransport = f, f
+	code := ExecuteCommand(NewRootCommand(app), app, args)
+	if strings.Contains(out.String()+diag.String(), "host_0000") || len(browser.urls)+len(svc.loginCalls) != 0 {
+		f.t.Fatal("credential leak or unexpected login")
+	}
+	return code, out.String(), diag.String()
+}
+
+func (f *hostingFixture) status(args ...string) statusReport {
+	f.t.Helper()
+	code, out, diag := f.invoke(append([]string{"status", "--json", "--verbose"}, args...)...)
+	var got statusReport
+	if code != 0 || json.Unmarshal([]byte(out), &got) != nil {
+		f.t.Fatalf("unexpected status %d %s %s", code, out, diag)
+	}
+	return got
+}
+
+const externalPath = "/api/v1/sites/site/external/"
+const emptyLive = `{"version":1,"site":"site","branch":"main","name":"","url":"https://live.example.org","generation":0,"release_id":null,"upload_id":null,"state":"ready","source":null}`
 
 func TestManagedStatusAndOriginalOutcome(t *testing.T) {
-	w := managedStatusWorkspace(t, "http://localhost:4000")
-	got := readStatus(t, w.repo, w.env, "--verbose")
-	if got.Partial || got.Outcome != nil || got.SharedPreview == nil || got.SharedPreview.Branch != "design" {
-		t.Fatalf("expected custom preview status only: %+v", got)
+	f := newHostingFixture(t, "main")
+	f.serve = func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Fatal("status must not mutate hosting")
+		}
+		switch strings.TrimPrefix(r.URL.RequestURI(), externalPath) {
+		case "selection?branch=main":
+			fmt.Fprint(w, emptyLive)
+		case "previews/missing":
+			w.WriteHeader(404)
+			fmt.Fprint(w, `{"version":1,"error":{"code":"preview_not_found"}}`)
+		case "previews/main", "previews/client", "previews/v2", "previews/preview":
+			name := strings.TrimPrefix(r.URL.Path, externalPath+"previews/")
+			fmt.Fprintf(w, `{"version":1,"site":"site","branch":"p-%s","name":%q,"url":"https://site-%s.example.org:8443/blog/","generation":8,"release_id":71,"upload_id":"b2741131-073e-43d4-8102-cf439b06a040","state":"ready","source":null}`, name, name, name)
+		default:
+			t.Fatalf("unexpected lookup %s", r.URL)
+		}
 	}
-	w.write("evidence", `{"upload_id":"`+statusUpload+`","operation_id":"`+statusOperation+`","branch":"main","state":"committed","result":"succeeded"}`)
-	got = readStatus(t, w.repo, w.env, "--upload", statusUpload)
-	o := got.Outcome
-	if got.Partial || o == nil || o.UploadID != statusUpload || o.Branch != "main" || o.OperationID == nil || *o.OperationID != statusOperation ||
-		o.Result != "succeeded" || got.SharedPreview.Branch != "design" || *got.LiveWebsite.Deployed {
-		t.Fatalf("outcome lost or confused with current status: %+v %+v", got, o)
+	for _, name := range []string{"main", "client", "v2", "preview"} {
+		var args []string
+		if name != "main" {
+			args = []string{"--name", name}
+		}
+		got := f.status(args...)
+		if got.Partial || got.LiveWebsite == nil || *got.LiveWebsite.Deployed || got.SharedPreview == nil || got.SharedPreview.Name != name || got.SharedPreview.URL != "https://site-"+name+".example.org:8443/blog/" || *got.SharedPreview.Generation != 8 || *got.SharedPreview.ReleaseID != 71 {
+			t.Fatalf("incorrect selection %+v", got)
+		}
 	}
-	code, out, diag := runStatus(t, w.repo, w.env, "--upload", statusUpload)
-	if code != 0 || diag != "" || !strings.Contains(out, "Live Website: main (not published)") ||
-		!strings.Contains(out, "Original upload "+statusUpload+": succeeded (committed)") ||
-		!strings.Contains(out, "Original version: main") || !strings.Contains(out, "Operation: "+statusOperation) {
-		t.Fatalf("unexpected output: %d %s %s", code, out, diag)
+	f.git("switch", "--detach")
+	if got := f.status(); got.SharedPreview != nil || got.LiveWebsite == nil {
+		t.Fatalf("guessed preview %+v", got)
 	}
-	runGitOrFail(t, w.env, w.repo, "switch", "--detach")
-	got = readStatus(t, w.repo, w.env)
-	if got.Partial || got.Git.Branch != nil || got.SharedPreview.Branch != "preview" || got.Outcome != nil {
-		t.Fatalf("detached status: %+v", got)
+	inspections := 0
+	f.takeoff = func(s execx.Spec) execx.Result {
+		if !slices.Contains(s.Args, "site-status") || !slices.Contains(s.Args, statusUpload) {
+			t.Fatalf("unexpected inspection %s", s.Args)
+		}
+		inspections++
+		id := statusUpload
+		if inspections > 1 {
+			id = statusOperation
+		}
+		return execx.Result{Stdout: fmt.Sprintf(`{"shared_preview":{"branch":"fallback","deployed":true,"url":"https://wrong.example.org"},"live_website":null,"outcome":{"upload_id":%q,"branch":"client","operation_id":%q,"state":"committed","result":"succeeded"}}`, id, statusOperation)}
 	}
-	w.checkFile("requests", statusRequest+statusUploadRequest+statusUploadRequest+statusRequest)
-	w.checkFile("checks", "design absent\ndesign "+statusUpload+"\ndesign "+statusUpload+"\nabsent absent\n")
-	w.checkFile("probes", "")
+	got := f.status("--name", "missing", "--upload", statusUpload)
+	if got.Partial || got.SharedPreview != nil || got.LiveWebsite == nil || got.Outcome == nil || got.Outcome.Result != "succeeded" || got.Outcome.UploadID != statusUpload || *got.Outcome.OperationID != statusOperation {
+		t.Fatalf("mixed outcome %+v", got)
+	}
+	got = f.status("--upload", statusUpload)
+	if !got.Partial || got.Outcome.Result != "unknown" || got.Outcome.UploadID != statusUpload || inspections != 2 {
+		t.Fatalf("unverified outcome %+v", got)
+	}
 }
 
-func TestStatusUnknownOutcome(t *testing.T) {
-	w := managedStatusWorkspace(t, "http://localhost:4000")
-	for _, evidence := range []string{
-		"",
-		`{"upload_id":"` + statusOperation + `","operation_id":"` + statusUpload + `","branch":"main","state":"committed","result":"succeeded"}`,
-		`{"upload_id":"` + statusUpload + `","operation_id":null,"branch":"main","state":"unknown","result":"unknown"}`,
-	} {
-		if evidence != "" {
-			w.write("evidence", evidence)
-		}
-		got := readStatus(t, w.repo, w.env, "--upload", statusUpload)
-		o := got.Outcome
-		if !got.Partial || o == nil || o.UploadID != statusUpload || o.OperationID != nil || o.State != "unknown" || o.Result != "unknown" ||
-			got.LocalPreview == nil || got.SharedPreview == nil || !*got.SharedPreview.Deployed || len(got.Warnings) != 1 || got.Warnings[0].Code != "outcome_unknown" {
-			t.Fatalf("unsafe or missing unknown result: %+v %+v", got, o)
-		}
+func TestStatusUnverifiedAccess(t *testing.T) {
+	for _, mode := range []string{"signed out", "wrong site", "ambiguous", "changed push URL", "changed branch", "changed contract"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newHostingFixture(t, "design")
+			switch mode {
+			case "signed out":
+				f.env = execx.MergeEnv(f.env, "XDG_STATE_HOME="+t.TempDir())
+			case "wrong site":
+				f.git("remote", "set-url", "origin", "https://example.org/repo.git")
+			case "ambiguous":
+				f.git("remote", "add", "pfly", f.website)
+			case "changed push URL":
+				f.helper = func() { f.git("remote", "set-url", "--push", "origin", "https://example.org/repo.git") }
+			case "changed branch":
+				f.helper = func() { f.git("switch", "-c", "other") }
+			case "changed contract":
+				f.helper = func() { f.write("mise.toml", managedConfig+"# changed\n") }
+			}
+			got := f.status("--upload", statusUpload)
+			if !got.Partial || got.LocalPreview == nil || got.Git.Revision == "" || got.LiveWebsite != nil || got.SharedPreview != nil || got.Outcome.Result != "unknown" {
+				t.Fatalf("invalid partial status %+v", got)
+			}
+		})
 	}
-	w.checkFile("requests", strings.Repeat(statusUploadRequest, 3))
 }
 
 func TestStatusInvalidUpload(t *testing.T) {
-	w := managedStatusWorkspace(t, "http://localhost:4000")
+	f := newHostingFixture(t, "draft")
 	for _, id := range []string{"", "invalid", strings.ToUpper(statusUpload), strings.Replace(statusUpload, "-4", "-3", 1), statusUpload + " "} {
-		code, out, _ := runStatus(t, w.repo, w.env, "--json", "--upload="+id)
-		if code == 0 || !strings.Contains(out, "invalid_upload_id") {
-			t.Fatalf("accepted invalid selector: %s", out)
+		code, out, _ := f.invoke("status", "--json", "--upload="+id)
+		if code == 0 || !strings.Contains(out, "invalid_upload_id") || f.tokens != 0 {
+			t.Fatalf("accepted invalid selector %s", out)
 		}
 	}
-	w.checkFile("requests", "")
-	w.checkFile("checks", "")
 	repo, env := statusFixture(t)
-	code, out, _ := runStatus(t, repo, env, "--json", "--upload", statusUpload)
-	if code == 0 || !strings.Contains(out, "upload_unsupported") {
-		t.Fatalf("generic provider accepted selector: %s", out)
+	if code, out, _ := runStatus(t, repo, env, "--json", "--upload", statusUpload); code == 0 || !strings.Contains(out, "upload_unsupported") {
+		t.Fatalf("generic inspection %s", out)
 	}
-}
-
-func TestStatusRejectsUnverifiedAccess(t *testing.T) {
-	for _, tc := range []struct {
-		scenario, code string
-		request        bool
-	}{
-		{"signed out", "task_signed_out", true},
-		{"ssh", gitx.CodePushDestination, false},
-		{"mismatched", gitx.CodePushDestination, false},
-		{"push URL changed", gitx.CodePushDestination, true},
-		{"contract changed", misex.CodeStatusFailed, true},
-		{"branch changed", gitx.CodeWorkspaceChanged, true},
-	} {
-		t.Run(tc.scenario, func(t *testing.T) {
-			w := managedStatusWorkspace(t, "http://localhost:4000")
-			switch tc.scenario {
-			case "signed out":
-				w.write("signed-out", "")
-			case "ssh":
-				runGitOrFail(t, w.env, w.repo, "remote", "set-url", "origin", "git@src.r2ware.dev:reid/site.git")
-			case "mismatched":
-				runGitOrFail(t, w.env, w.repo, "remote", "set-url", "origin", "https://team.r2ware.dev/git/other.git")
-			case "push URL changed":
-				w.write("change", "git -C '"+w.repo+"' remote set-url --push origin https://team.r2ware.dev/git/other.git")
-			case "contract changed":
-				w.write("change", "echo '# changed during exchange' >> '"+w.repo+"/mise.toml'")
-			case "branch changed":
-				w.write("change", "git -C '"+w.repo+"' switch -c other")
-			}
-			got := readStatus(t, w.repo, w.env, "--upload", statusUpload, "--verbose")
-			if !got.Partial || got.LocalPreview == nil || got.LiveWebsite != nil || got.Outcome == nil || got.Outcome.Result != "unknown" ||
-				len(got.Warnings) != 2 || got.Warnings[0].Code != tc.code {
-				t.Fatalf("did not preserve partial result: %+v", got)
-			}
-			w.checkFile("checks", "")
-			if tc.request {
-				w.checkFile("requests", statusUploadRequest)
-			} else {
-				w.checkFile("requests", "")
-			}
-		})
-	}
-}
-
-func TestStatusManagedFallback(t *testing.T) {
-	w := managedStatusWorkspace(t, "http://localhost:4000")
-	git := func(args ...string) string { return runGitOrFail(t, w.env, w.repo, args...) }
-	git("remote", "rename", "origin", "pfly")
-	git("remote", "add", "origin", "https://forge.example.org/team/site.git")
-	git("update-ref", "refs/remotes/origin/design", "HEAD")
-	got := readStatus(t, w.repo, w.env)
-	if got.Partial || got.Git.Remote != "pfly" || got.Git.ComparisonRef == nil || *got.Git.ComparisonRef != "pfly/main" ||
-		got.Git.UpstreamExists || got.LiveWebsite == nil {
-		t.Fatalf("wrong remote status: %+v", got)
-	}
-	w.write("change", "git -C '"+w.repo+"' remote set-url --push pfly https://team.r2ware.dev/git/other.git")
-	got = readStatus(t, w.repo, w.env, "--upload", statusUpload)
-	if !got.Partial || got.LocalPreview == nil || got.LiveWebsite != nil || len(got.Warnings) != 2 ||
-		!strings.Contains(got.Warnings[0].Message, "pfly") || got.Warnings[1].Code != "outcome_unknown" {
-		t.Fatalf("credential helper changed the destination: %+v", got)
-	}
-	w.checkFile("requests", statusRequest+statusUploadRequest)
-	w.checkFile("checks", "design absent\n")
-	w.checkFile("probes", "")
-}
-
-func TestUnmanagedGitChecksWithoutWebsiteTasks(t *testing.T) {
-	f := newShareFixture(t, "draft")
-	f.write("mise.toml", "[tools]\n")
-	f.addFallback()
-	got := readStatus(t, f.dir, f.env)
-	if !got.Partial || got.Git.Remote != "origin" || got.Git.ComparisonRef == nil || *got.Git.ComparisonRef != "origin/main" {
-		t.Fatalf("missing unmanaged comparison: %+v", got)
-	}
-	app, out, _ := newIsolatedApp(f.env, f.dir, &spyBrowser{}, &spyAuthService{})
-	code := ExecuteCommand(NewRootCommand(app), app, []string{"doctor", "--json"})
-	var report doctorJSONOutput
-	if code == 0 || json.Unmarshal(out.Bytes(), &report) != nil || len(report.Checks) != 4 ||
-		!report.Checks[1].Passed || !strings.Contains(report.Checks[1].Message, "on origin") || report.Checks[3].Passed {
-		t.Fatalf("expected main to pass and required tasks to fail: %s", out)
-	}
-}
-
-func TestStatusUnresolvedRemote(t *testing.T) {
-	for _, mode := range []string{"mismatched", "ambiguous", "invalid contract"} {
-		t.Run(mode, func(t *testing.T) {
-			w := managedStatusWorkspace(t, "http://localhost:4000")
-			git := func(args ...string) string { return runGitOrFail(t, w.env, w.repo, args...) }
-			switch mode {
-			case "mismatched":
-				git("remote", "set-url", "origin", "https://forge.example.org/team/site.git")
-				git("remote", "add", "pfly", dashSite)
-				git("remote", "set-url", "--push", "pfly", dashSite+"/other")
-			case "ambiguous":
-				git("remote", "add", "pfly", dashSite)
-			case "invalid contract":
-				if err := os.WriteFile(filepath.Join(w.repo, "mise.toml"), []byte("[env]\nPFLY_REPOSITORY = false\n"), 0600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			got := readStatus(t, w.repo, w.env, "--upload", statusUpload)
-			if !got.Partial || got.Git.Remote != "" || got.Git.Revision != git("rev-parse", "HEAD") ||
-				got.Git.Branch == nil || *got.Git.Branch != "design" || got.Git.ComparisonRef != nil || got.Git.Ahead != nil ||
-				got.LiveWebsite != nil || got.Outcome == nil || got.Outcome.Result != "unknown" {
-				t.Fatalf("expected local-only status: %+v", got)
-			}
-			if mode != "invalid contract" && (got.LocalPreview == nil || len(got.Warnings) != 2 || got.Warnings[0].Code != gitx.CodePushDestination) {
-				t.Fatalf("missing local preview or destination warning: %+v", got)
-			}
-			w.checkFile("requests", "")
-			w.checkFile("checks", "")
-			w.checkFile("probes", "")
-		})
-	}
-}
-
-func TestManagedDoctorUsesResolvedRemote(t *testing.T) {
-	server := httptest.NewServer(http.NotFoundHandler())
-	defer server.Close()
-	w := managedStatusWorkspace(t, server.URL)
-	runGitOrFail(t, w.env, w.repo, "remote", "add", "pfly", dashSite)
-	run := func(want int) doctorJSONOutput {
-		t.Helper()
-		app, out, diag := newIsolatedApp(w.env, w.repo, &spyBrowser{}, &spyAuthService{})
-		code := ExecuteCommand(NewRootCommand(app), app, []string{"doctor", "--json"})
-		var report doctorJSONOutput
-		if code != want || json.Unmarshal(out.Bytes(), &report) != nil || len(report.Checks) != 8 || report.Checks[1].Name != "remote_main" {
-			t.Fatalf("unexpected doctor result: %d %s %s", code, out, diag)
-		}
-		return report
-	}
-	if check := run(1).Checks[1]; check.Passed || !strings.Contains(check.Hint, "Both origin and pfly") {
-		t.Fatalf("missing ambiguity hint: %+v", check)
-	}
-	w.checkFile("probes", "")
-	w.checkFile("requests", "")
-	runGitOrFail(t, w.env, w.repo, "remote", "set-url", "origin", "https://forge.example.org/team/site.git")
-	if check := run(0).Checks[1]; !check.Passed || !strings.Contains(check.Message, "on pfly") {
-		t.Fatalf("wrong doctor remote: %+v", check)
-	}
-	w.checkFile("probes", "ls-remote --exit-code --heads pfly refs/heads/main\n")
-	w.checkFile("requests", statusRequest)
-}
-
-func TestManagedDoctorChecksOnlyPreviewAndStatus(t *testing.T) {
-	server := httptest.NewServer(http.NotFoundHandler())
-	defer server.Close()
-	w := managedStatusWorkspace(t, server.URL)
-	app, out, diag := newIsolatedApp(w.env, w.repo, &spyBrowser{}, &spyAuthService{})
-	code := ExecuteCommand(NewRootCommand(app), app, []string{"doctor", "--json", "--verbose"})
-	var report doctorJSONOutput
-	if code != 0 || json.Unmarshal(out.Bytes(), &report) != nil || len(report.Checks) != 8 ||
-		strings.Contains(out.String()+diag.String(), "private-") || report.LocalPreviewURL != server.URL {
-		t.Fatalf("unexpected doctor result: %d %s %s", code, out, diag)
-	}
-	w.checkFile("requests", statusRequest)
-	w.checkFile("checks", "design absent\n")
-	w.checkFile("probes", "ls-remote --exit-code --heads origin refs/heads/main\n")
 }

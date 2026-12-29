@@ -39,7 +39,6 @@ type statusGit struct {
 }
 
 type statusAuth struct {
-	Scope     string    `json:"scope"`
 	UpdatedAt time.Time `json:"updated_at,omitzero"`
 }
 
@@ -55,7 +54,7 @@ func (r *statusReport) warn(section, code, message string) {
 }
 
 func newStatusCommand(app *App) *cobra.Command {
-	var dir, uploadID string
+	var dir, name, uploadID string
 	var timeout time.Duration
 	cmd := &cobra.Command{
 		Use:   "status",
@@ -68,11 +67,14 @@ func newStatusCommand(app *App) *cobra.Command {
 			if cmd.Flags().Changed("upload") && !misex.ValidUploadID(uploadID) {
 				return NewError("invalid_upload_id", "Use the original lowercase UUID v4 with --upload.")
 			}
+			if cmd.Flags().Changed("name") && name == "" {
+				return NewError("invalid_preview_name", "Choose a nonempty Shared Preview name.")
+			}
 			start, err := app.resolveDir(dir)
 			if err != nil {
 				return WrapError("workspace_error", "Could not determine the website folder.", err)
 			}
-			report, err := app.inspectStatus(cmd.Context(), start, uploadID, timeout)
+			report, err := app.inspectStatus(cmd.Context(), start, name, uploadID, timeout)
 			if err != nil {
 				return err
 			}
@@ -95,19 +97,19 @@ func newStatusCommand(app *App) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&dir, "dir", "", "Path inside your website workspace")
+	cmd.Flags().StringVar(&name, "name", "", "Check this Shared Preview instead of the current branch's preview")
 	cmd.Flags().StringVar(&uploadID, "upload", "", "Check the original outcome of a managed upload by UUID")
 	cmd.Flags().DurationVar(&timeout, "timeout", misex.DefaultTaskTimeout, "Maximum time for each status check")
 	return cmd
 }
 
-func (a *App) inspectStatus(ctx context.Context, start, uploadID string, timeout time.Duration) (*statusReport, error) {
+func (a *App) inspectStatus(ctx context.Context, start, name, uploadID string, timeout time.Duration) (*statusReport, error) {
 	bs := a.newBootstrapper()
 	tools := bs.ExistingTools(ctx)
 	if tools.GitPath == "" {
 		return nil, NewError("git_missing", "The tool needed to inspect saved revisions is missing. Run pfly open to prepare the workspace.")
 	}
-	// Apply to Git shims as well as mise run. Keep the hosting task online
-	// while disabling mise downloads, automatic installs and prompts.
+	// Apply to Git shims as well as mise run. Disable installs and prompts.
 	env := execx.MergeEnv(bs.EffectiveEnv(),
 		"GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1", "GIT_OPTIONAL_LOCKS=0", "R2WARE_GIT_NO_BROWSER=1",
 		"MISE_YES=false", "MISE_OFFLINE=true", "MISE_AUTO_INSTALL=false", "MISE_TASK_RUN_AUTO_INSTALL=false",
@@ -139,7 +141,6 @@ func (a *App) inspectStatus(ctx context.Context, start, uploadID string, timeout
 			Revision: s.Revision, Dirty: s.Dirty, UpstreamExists: s.UpstreamExists,
 			Ahead: s.Ahead, Behind: s.Behind,
 		},
-		Auth:     statusAuth{Scope: auth.ScopeUnknown},
 		Warnings: []statusWarning{},
 	}
 	if s.Branch != "" {
@@ -154,7 +155,7 @@ func (a *App) inspectStatus(ctx context.Context, start, uploadID string, timeout
 	if remoteErr != nil {
 		failure := translateError(remoteErr, gitx.CodeGitCommand, "Could not verify the website remote.")
 		r.warn("remote", failure.Code, firstNonEmpty(failure.Details, failure.Message))
-	} else if s.Remote != "" && s.Ahead == nil {
+	} else if s.Remote != "" && s.Ahead == nil && s.Branch != "" && (s.Origin == "" || s.UpstreamExists) {
 		r.warn("git", "comparison_unavailable", "There is no known online revision to compare with your local work.")
 	}
 	r.readAccount(s.Origin, env)
@@ -170,20 +171,24 @@ func (a *App) inspectStatus(ctx context.Context, start, uploadID string, timeout
 	if uploadID != "" && !contract.Managed {
 		return nil, NewError("upload_unsupported", "Only a managed website can check an upload with --upload.")
 	}
-	if tools.MisePath == "" {
-		r.warn("local_preview", "mise_missing", "The tool needed to check Local Preview is missing.")
-		r.warn("remote", "mise_missing", "The tool needed to check the hosted website is missing.")
-		return r, nil
+	if name != "" && !contract.Managed {
+		return nil, NewError("name_unsupported", "Only a managed website can check a preview with --name.")
 	}
 	m := misex.New(misex.Options{Runner: a.Runner, Printer: a.Printer, MisePath: tools.MisePath, Env: env})
-	if err := m.CheckStatusTrust(ctx, root, timeout); err != nil {
+	if tools.MisePath == "" {
+		r.warn("local_preview", "mise_missing", "The tool needed to check Local Preview is missing.")
+		if !contract.Managed {
+			r.warn("remote", "mise_missing", "The tool needed to check the hosted website is missing.")
+			return r, nil
+		}
+	} else if err := m.CheckStatusTrust(ctx, root, timeout); err != nil {
 		const reason = "The website configuration could not be verified as trusted."
 		r.warn("local_preview", misex.CodeMiseTrustFailed, reason+" Local Preview status is unavailable.")
-		r.warn("remote", misex.CodeMiseTrustFailed, reason+" Hosted website status is unavailable.")
-		return r, nil
-	}
-	local, err := m.RunLocalStatus(ctx, root, timeout)
-	if err != nil {
+		if !contract.Managed {
+			r.warn("remote", misex.CodeMiseTrustFailed, reason+" Hosted website status is unavailable.")
+			return r, nil
+		}
+	} else if local, err := m.RunLocalStatus(ctx, root, timeout); err != nil {
 		r.taskFailure("local_preview", "Local Preview", err)
 	} else {
 		r.LocalPreview = &local
@@ -192,7 +197,7 @@ func (a *App) inspectStatus(ctx context.Context, start, uploadID string, timeout
 		return r, nil
 	}
 	manager := auth.New(auth.Options{Runner: a.Runner, Printer: a.Printer, GOOS: a.GOOS, Env: env})
-	r.recordRemote(remoteStatus(ctx, g, m, manager, root, s, contract, uploadID, timeout))
+	r.recordRemote(a.remoteStatus(ctx, g, m, manager, root, s, contract, name, uploadID, timeout))
 	return r, nil
 }
 
@@ -211,20 +216,16 @@ func (r *statusReport) readAccount(origin string, env []string) {
 	}
 	acct, found, err := auth.NewStore(path).Get(origin)
 	if err != nil && !errors.Is(err, auth.ErrInvalidOrigin) {
-		r.warn("auth", "auth_unavailable", "Could not read the last known sign-in scope.")
+		r.warn("auth", "auth_unavailable", "Could not read saved account information.")
 	}
 	if found {
 		r.Auth.UpdatedAt = acct.UpdatedAt
-		if acct.Scope == auth.ScopePreview || acct.Scope == auth.ScopePublish {
-			r.Auth.Scope = acct.Scope
-		}
 	}
 }
 
 func (r *statusReport) recordRemote(remote misex.RemoteStatusResult, err error) {
 	if err != nil {
 		r.taskFailure("remote", "Shared Preview and Live Website", err)
-		return
 	}
 	for _, message := range remote.Warnings {
 		r.warn("remote", "remote_warning", message)
@@ -233,7 +234,7 @@ func (r *statusReport) recordRemote(remote misex.RemoteStatusResult, err error) 
 	if r.SharedPreview != nil {
 		r.checkDeployment("shared_preview", "Shared Preview", r.SharedPreview)
 	}
-	if r.LiveWebsite != nil || len(remote.Warnings) == 0 {
+	if r.LiveWebsite != nil || err == nil && len(remote.Warnings) == 0 {
 		r.checkDeployment("live_website", "Live Website", r.LiveWebsite)
 	}
 }
@@ -275,13 +276,12 @@ func (r *statusReport) print(p *output.Printer) {
 	if r.Git.Remote == gitx.FallbackRemote {
 		p.Linef("Website remote: %s", r.Git.Remote)
 	}
+	if !r.Git.UpstreamExists && r.Git.Branch != nil {
+		p.Line("No online copy of this working version is known.")
+	}
 	if r.Git.Ahead != nil {
-		if !r.Git.UpstreamExists && r.Git.Branch != nil {
-			p.Line("No online copy of this working version is known.")
-		}
 		p.Linef("Compared with the last known %s: %d ahead, %d behind.", onlineSource(*r.Git.ComparisonRef), *r.Git.Ahead, *r.Git.Behind)
 	}
-	p.Linef("Last known sign-in scope: %s", r.Auth.Scope)
 	local := "unavailable"
 	if s := r.LocalPreview; s != nil {
 		local = "stopped"
@@ -299,7 +299,7 @@ func (r *statusReport) print(p *output.Printer) {
 		}
 		p.Linef("Original upload %s: %s", o.UploadID, summary)
 		if o.Branch != "" {
-			p.Linef("Original version: %s", o.Branch)
+			p.Linef("Original hosting destination: %s", o.Branch)
 		}
 		if o.OperationID != nil {
 			p.Linef("Operation: %s", *o.OperationID)

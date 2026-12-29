@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -48,6 +49,8 @@ type App struct {
 	Getwd       func() (string, error)
 	GOOS        string
 	GOARCH      string
+
+	hostingTransport http.RoundTripper
 }
 
 // NewApp constructs an App configured with standard OS streams and dependencies.

@@ -11,9 +11,6 @@ func onlineSource(ref string) string {
 	if name == "" || (remote != gitx.DefaultRemote && remote != gitx.FallbackRemote) {
 		return ref
 	}
-	if name == gitx.DefaultLiveBranch {
-		return "Live Website"
-	}
 	return "online copy of " + name
 }
 
