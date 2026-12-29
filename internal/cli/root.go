@@ -187,7 +187,7 @@ func NewRootCommand(app *App) *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:           "pfly",
-		Short:         "Manage your website workspace and Local Preview",
+		Short:         "Preview, share, or publish the website checked out with Git",
 		Version:       ResolvedVersion(),
 		SilenceUsage:  true,
 		SilenceErrors: true,

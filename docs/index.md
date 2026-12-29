@@ -60,6 +60,8 @@ Build from source with Go 1.24 or newer.
 
 ## From preview to publication
 
-{% include components/link-card.html title="Local Preview" description="Run pfly open with your repository URL. Only you can see the site on your computer." href="/usage.html#open-your-website" %}
-{% include components/link-card.html title="Shared Preview" description="Run pfly share to get feedback from anyone with the preview link." href="/usage.html#share-a-preview" %}
-{% include components/link-card.html title="Live Website" description="Run pfly publish and confirm to make your changes visible to everyone." href="/usage.html#publish-your-website" %}
+pFly works with the version in your website folder. Ask your [agent]({{ '/usage.html#ai-agents' | relative_url }}) to change versions for you. Opening, editing or switching versions never updates a hosted page.
+
+{% include components/link-card.html title="Local Preview" description="Open an existing website or initialize an empty one with a homepage and a separate Coming Soon version." href="/usage.html#open-your-website" %}
+{% include components/link-card.html title="Shared Preview" description="Run pfly share --name client to send a review link. Reuse the name to update that link from any version." href="/usage.html#share-a-preview" %}
+{% include components/link-card.html title="Live Website" description="Run pfly publish to review exactly what visitors will see and confirm the update in pFly." href="/usage.html#publish-your-website" %}
