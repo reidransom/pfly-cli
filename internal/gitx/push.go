@@ -33,7 +33,7 @@ func (c *Client) PushPublication(ctx context.Context, dir string, expected Snaps
 }
 
 func (c *Client) push(ctx context.Context, dir string, expected Snapshot, track bool, repository, intent string) (string, error) {
-	if err := expected.requireWritable(true); err != nil {
+	if err := expected.RequireWorkingBranch(true); err != nil {
 		return PushNotAttempted, err
 	}
 	dest, err := c.VerifyDestination(ctx, dir, expected)

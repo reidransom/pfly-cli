@@ -25,6 +25,7 @@ type Snapshot struct {
 	Ahead, Behind                       *int
 	// Retain exact identity across Git operations without storing URL credentials.
 	originDigest [sha256.Size]byte
+	gitDir       string
 	managed      bool
 }
 
@@ -101,8 +102,9 @@ func (c *Client) SnapshotFor(ctx context.Context, dir, remote string) (Snapshot,
 	if err != nil {
 		return s, err
 	}
-	for _, marker := range []string{"rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "sequencer"} {
-		_, err := os.Lstat(filepath.Join(strings.TrimSuffix(gitDir.Stdout, "\n"), marker))
+	s.gitDir = strings.TrimSuffix(gitDir.Stdout, "\n")
+	for _, marker := range []string{"rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "sequencer", "BISECT_START"} {
+		_, err := os.Lstat(filepath.Join(s.gitDir, marker))
 		if err == nil {
 			s.Operation = marker
 			break
@@ -194,24 +196,23 @@ func originIdentity(dir, origin string) string {
 	return NormalizeRepoURL(resolveRelativeRemote(origin, dir))
 }
 
-// RequireWorkingBranch guards share (clean=false), sync and publish (clean=true).
+// RequireWorkingBranch guards operations that write a local or remote branch.
 func (s Snapshot) RequireWorkingBranch(clean bool) error {
-	if err := s.requireWritable(clean); err != nil {
-		return err
+	if s.Branch == "" && s.Operation == "" {
+		return newError(CodeDetachedHead, ErrDetachedHead, "Use Git to check out a branch before continuing.", "")
 	}
-	return ValidateBranchName(s.Branch)
+	return s.RequireCheckout(clean)
 }
 
-func (s Snapshot) requireWritable(clean bool) error {
+// RequireCheckout allows detached HEAD only when the tree is already clean.
+func (s Snapshot) RequireCheckout(clean bool) error {
 	switch {
 	case s.Operation != "":
 		return newError(CodeOperationInProgress, ErrOperationInProgress, "Finish the existing Git operation before continuing.", s.Operation)
-	case s.Branch == "":
-		return newError(CodeDetachedHead, ErrDetachedHead, "Check out a working branch before continuing.", "")
-	case s.Revision == "":
+	case !validOID(s.Revision):
 		return newError(CodeUnbornHead, ErrUnbornHead, "The workspace has no checked-out commit.", "")
-	case s.DefaultBranch != DefaultLiveBranch:
-		return defaultMismatch(s.Remote)
+	case s.Branch == "" && s.Dirty:
+		return newError(CodeDetachedHead, ErrDetachedHead, "Use Git to put your edits on a branch before continuing.", "")
 	case clean && s.Dirty:
 		return newError(CodeDirtyWorktree, ErrDirtyWorktree, "Save the changes in your workspace before continuing.", "")
 	case s.Origin == "":

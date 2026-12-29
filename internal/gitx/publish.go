@@ -40,7 +40,7 @@ func (c *Client) SwitchForPublish(ctx context.Context, dir string, source Snapsh
 	}
 	p.Live = Snapshot{
 		Branch: DefaultLiveBranch, Revision: start, Remote: source.Remote,
-		Origin: source.Origin, originDigest: source.originDigest, managed: source.managed,
+		Origin: source.Origin, originDigest: source.originDigest, managed: source.managed, gitDir: source.gitDir,
 	}
 	if _, err := c.runGit(ctx, dir, args...); err != nil {
 		return p, err
@@ -83,7 +83,7 @@ func (c *Client) RestorePublish(ctx context.Context, dir string, p PublishChecko
 		return s.Branch, err
 	}
 	if s.Branch == DefaultLiveBranch {
-		if err := s.requireWritable(true); err != nil {
+		if err := s.RequireWorkingBranch(true); err != nil {
 			return s.Branch, err
 		}
 		// An interrupted fast-forward may have reached the reviewed tip

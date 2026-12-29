@@ -67,8 +67,8 @@ func TestLocalSnapshot(t *testing.T) {
 		t.Fatalf("detached: %+v", s)
 	}
 	g.runGit(dir, "checkout", "main")
-	if err := g.snapshot(dir).RequireWorkingBranch(true); !errors.Is(err, ErrInvalidBranchName) {
-		t.Fatalf("main not protected: %v", err)
+	if err := g.snapshot(dir).RequireWorkingBranch(true); err != nil {
+		t.Fatalf("main not recognized: %v", err)
 	}
 	g.runGit(dir, "remote", "remove", "origin")
 	if s := g.snapshot(dir); s.Origin != "" || s.ComparisonRef != "" || s.Ahead != nil || s.Behind != nil {
@@ -136,7 +136,7 @@ func TestFetchRemoteHeads(t *testing.T) {
 		t.Fatalf("remote default: %v", err)
 	}
 	g.runGit(local, "remote", "set-head", "origin", "preview")
-	if err := g.snapshot(local).RequireWorkingBranch(true); !errors.Is(err, ErrDefaultBranchMismatch) {
+	if err := g.snapshot(local).RequireWorkingBranch(true); err != nil {
 		t.Fatalf("local default: %v", err)
 	}
 	g.runGit(local, "remote", "set-head", "origin", "main")

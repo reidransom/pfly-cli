@@ -90,11 +90,11 @@ func (c *Client) checkWorkspace(ctx context.Context, dir string, expected Snapsh
 	if err != nil {
 		return expected, err
 	}
-	if !current.sameRemote(expected) ||
+	if !current.sameRemote(expected) || current.gitDir != expected.gitDir ||
 		current.Branch != expected.Branch || current.Revision != expected.Revision {
 		return current, workspaceChanged()
 	}
-	if err := current.requireWritable(clean); err != nil {
+	if err := current.RequireCheckout(clean); err != nil {
 		return current, err
 	}
 	_, err = c.VerifyDestination(ctx, dir, expected)
@@ -104,6 +104,9 @@ func (c *Client) checkWorkspace(ctx context.Context, dir string, expected Snapsh
 // VerifyLocal checks the clean checkout and effective URLs without consulting
 // the remote, including when the checkout is a partial clone.
 func (c Client) VerifyLocal(ctx context.Context, dir string, expected Snapshot) error {
+	if err := expected.RequireCheckout(true); err != nil {
+		return err
+	}
 	c.env = execx.MergeEnv(c.env, "GIT_NO_LAZY_FETCH=1")
 	_, err := c.checkWorkspace(ctx, dir, expected, true)
 	return err
