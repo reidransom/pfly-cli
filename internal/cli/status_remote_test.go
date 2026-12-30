@@ -44,6 +44,8 @@ type hostingFixture struct {
 	helper  func()
 	serve   http.HandlerFunc
 	takeoff func(execx.Spec) execx.Result
+
+	readiness previewReadiness
 }
 
 func newHostingFixture(t *testing.T, branch string) *hostingFixture {
@@ -125,6 +127,7 @@ func (f *hostingFixture) invoke(args ...string) (int, string, string) {
 		f.Runner = app.Runner
 	}
 	app.Runner, app.hostingTransport = f, f
+	app.readiness = f.readiness
 	code := ExecuteCommand(NewRootCommand(app), app, args)
 	if strings.Contains(out.String()+diag.String(), "host_0000") || len(browser.urls)+len(svc.loginCalls) != 0 {
 		f.t.Fatal("credential leak or unexpected login")

@@ -129,7 +129,20 @@ func (a *App) share(ctx context.Context, r *deploymentReport, dir, message, name
 			return NewError("destination_changed", "This preview was shared by someone else. Check pfly status --name "+name+" before continuing.")
 		}
 	}
-	return w.deploy(ctx, r, s, dest, misex.DeployOptions{Revision: s.Revision, Branch: s.Branch, Environment: "preview", Timeout: timeout})
+	// Provisioning can survive a failed build. Only the original selection
+	// tells us whether this is the first release for the address.
+	firstRelease := w.contract.Managed && dest.ReleaseID == nil
+	err = w.deploy(ctx, r, s, dest, misex.DeployOptions{Revision: s.Revision, Branch: s.Branch, Environment: "preview", Timeout: timeout})
+	if err != nil || !firstRelease {
+		return err
+	}
+	ready := a.readiness.wait(ctx, dest.URL)
+	r.HTTPSReady = &ready
+	if !ready {
+		r.Recovery = "Check pfly status --upload " + r.UploadID + " and pfly status --name " + dest.Name + ". Do not share again to check."
+		return NewError("https_not_ready", "The release was selected, but pFly could not verify HTTPS for the Shared Preview.")
+	}
+	return nil
 }
 
 func (w *lockedWorkspace) previewDestination(ctx context.Context, s gitx.Snapshot, name string, create bool) (hosting.Selection, error) {

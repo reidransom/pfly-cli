@@ -51,6 +51,7 @@ type App struct {
 	GOARCH      string
 
 	hostingTransport http.RoundTripper
+	readiness        previewReadiness
 }
 
 // NewApp constructs an App configured with standard OS streams and dependencies.

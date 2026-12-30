@@ -25,14 +25,21 @@ type deployFixture struct {
 	phases        []string
 	mode          string
 	built         string
+	edge          *previewTLS
 }
 
 func newDeployFixture(t *testing.T, branch string) *deployFixture {
+	return newDeployFixtureTLS(t, branch, "ok")
+}
+
+func newDeployFixtureTLS(t *testing.T, branch, mode string) *deployFixture {
 	f := &deployFixture{hostingFixture: newHostingFixture(t, branch)}
 	if err := json.Unmarshal([]byte(emptyLive), &f.live); err != nil {
 		t.Fatal(err)
 	}
-	f.preview = hosting.Selection{Version: 1, Site: "site", Branch: "p-client", Name: "client", URL: "https://client.site.example.org:8443/blog/", State: "ready"}
+	f.edge = newPreviewTLS(t, mode)
+	f.readiness = f.edge.probe
+	f.preview = hosting.Selection{Version: 1, Site: "site", Branch: "p-client", Name: "client", URL: f.edge.address, State: "ready"}
 	f.serve = f.handle
 	f.takeoff = f.transfer
 	return f
@@ -252,7 +259,7 @@ func TestReportSelectedRelease(t *testing.T) {
 		t.Fatalf("review %+v", review.Error)
 	}
 	code, live := f.command("publish", "--confirm")
-	if code != 0 || live.Source == nil || live.Source.SourceBranch != "" || live.Source.Commit != shared.Revision || live.Name != "" || *live.ReleaseID != 101 {
+	if code != 0 || live.HTTPSReady != nil || live.Source == nil || live.Source.SourceBranch != "" || live.Source.Commit != shared.Revision || live.Name != "" || *live.ReleaseID != 101 {
 		t.Fatalf("incorrect detached live source %+v %+v", live, live.Error)
 	}
 	f.preview.Generation++
@@ -271,7 +278,7 @@ func TestReportSelectedRelease(t *testing.T) {
 func TestReportManagedHuman(t *testing.T) {
 	f := newDeployFixture(t, "feature/redesign")
 	code, out, diag := f.invoke("share", "--name", "client")
-	if code != 0 || !strings.Contains(out, "Shared Preview name: client") || !strings.Contains(out, f.preview.URL) ||
+	if code != 0 || !strings.Contains(out, "Shared Preview is ready.") || !strings.Contains(out, "Shared Preview name: client") || !strings.Contains(out, f.preview.URL) ||
 		!strings.Contains(out, "Release 101 (generation 1)") || !strings.Contains(out, f.git("rev-parse", "HEAD")+" from feature/redesign") {
 		t.Fatalf("incorrect human result %s %s", out, diag)
 	}
@@ -290,7 +297,7 @@ func TestReportSupersededUpload(t *testing.T) {
 	f := newDeployFixture(t, "client")
 	f.mode = "superseded"
 	code, got := f.command("share")
-	if code == 0 || got.Deploy != "unverified" || got.UploadID != statusUpload || got.ReleaseID != nil || got.Source != nil || got.URL != "" || !strings.Contains(got.Recovery, statusUpload) {
+	if code == 0 || got.Deploy != "unverified" || got.UploadID != statusUpload || got.ReleaseID != nil || got.Source != nil || got.URL != "" || !strings.Contains(got.Recovery, statusUpload) || got.HTTPSReady != nil || f.edge.handshakes.Load() != 0 {
 		t.Fatalf("mixed release identities %+v", got)
 	}
 }

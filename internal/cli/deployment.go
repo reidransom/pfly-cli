@@ -25,6 +25,7 @@ type deploymentReport struct {
 	Deploy             string              `json:"deploy"`
 	WorkspaceBranch    string              `json:"workspace_branch,omitempty"`
 	URL                string              `json:"url,omitempty"`
+	HTTPSReady         *bool               `json:"https_ready,omitempty"`
 	LiveWebsiteChanged *bool               `json:"live_website_changed"`
 	Recovery           string              `json:"recovery,omitempty"`
 	Plan               *publishPlan        `json:"plan,omitempty"`
@@ -160,7 +161,14 @@ func (r deploymentReport) render(p *output.Printer, command string, err error) e
 	switch r.Deploy {
 	case "succeeded":
 		if command == "share" {
-			p.Line("Your Shared Preview is ready.")
+			switch {
+			case r.Name == "" || r.HTTPSReady != nil && *r.HTTPSReady:
+				p.Line("Your Shared Preview is ready.")
+			case r.HTTPSReady == nil:
+				p.Line("Your Shared Preview has been updated.")
+			default:
+				p.Line("Your Shared Preview release has been selected.")
+			}
 			p.Line(r.URL)
 			p.Line("Your Live Website has not changed.")
 		} else {

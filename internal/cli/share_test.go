@@ -105,38 +105,48 @@ func TestShareGenericProviderOnManagedGitHost(t *testing.T) {
 	repo := newShareFixture(t, "draft")
 	f := &hostingFixture{shareFixture: repo, website: repo.bare}
 	code, out, diag := f.invoke("share", "--json")
-	if code != 0 || f.tokens != 0 || !strings.Contains(out, "https://draft.example.org") || runGitOrFail(t, f.env, f.website, "rev-parse", "draft") != f.base {
+	if code != 0 || f.tokens != 0 || strings.Contains(out, "https_ready") || !strings.Contains(out, "https://draft.example.org") || runGitOrFail(t, f.env, f.website, "rev-parse", "draft") != f.base {
 		t.Fatalf("unexpected managed behavior: %s %s", out, diag)
 	}
+}
+
+func (f *deployFixture) requireProvision() *bool {
+	created := false
+	f.serve = func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == externalPath+"previews/client" {
+			if r.Method == "GET" && !created {
+				w.WriteHeader(http.StatusNotFound)
+				fmt.Fprint(w, `{"version":1,"error":{"code":"preview_not_found"}}`)
+				return
+			}
+			if r.Method == "POST" {
+				if created || runGitOrFail(f.t, f.env, f.website, "rev-parse", "main") != f.git("rev-parse", "HEAD") {
+					f.t.Fatal("duplicate or premature provisioning")
+				}
+				created = true
+			}
+		}
+		f.handle(w, r)
+	}
+	return &created
 }
 
 func TestShareNamedPreview(t *testing.T) {
 	f := newDeployFixture(t, "main")
 	f.website = f.addFallback()
 	f.git("branch", "--set-upstream-to=origin/main", "main")
-	created := false
-	f.serve = func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == externalPath+"previews/client" && !created {
-			if r.Method == "GET" {
-				w.WriteHeader(http.StatusNotFound)
-				fmt.Fprint(w, `{"version":1,"error":{"code":"preview_not_found"}}`)
-				return
-			}
-			if r.Method != "POST" || runGitOrFail(t, f.env, f.website, "rev-parse", "main") != f.git("rev-parse", "HEAD") {
-				t.Fatal("provisioned before proof")
-			}
-			created = true
-		}
-		f.handle(w, r)
-	}
+	created := f.requireProvision()
 	for _, text := range []string{"First", "Second", "New design"} {
 		if text == "New design" {
 			f.git("switch", "-c", "v2")
 		}
 		f.write("index.html", text)
 		code, got := f.command("share", "--name", "client")
-		if !created || code != 0 || got.URL != f.preview.URL || !got.CommitCreated || got.LiveWebsiteChanged == nil || *got.LiveWebsiteChanged || f.built != text || f.recorded.SourceBranch != f.git("branch", "--show-current") || runGitOrFail(t, f.env, f.bare, "show-ref") != f.base+" refs/heads/main" || f.git("rev-parse", "--abbrev-ref", "main@{upstream}") != "origin/main" {
+		if !*created || code != 0 || got.URL != f.preview.URL || !got.CommitCreated || got.LiveWebsiteChanged == nil || *got.LiveWebsiteChanged || f.built != text || f.recorded.SourceBranch != f.git("branch", "--show-current") || runGitOrFail(t, f.env, f.bare, "show-ref") != f.base+" refs/heads/main" || f.git("rev-parse", "--abbrev-ref", "main@{upstream}") != "origin/main" {
 			t.Fatalf("share: %+v %+v %q", got, got.Error, f.built)
+		}
+		if (got.HTTPSReady != nil) != (text == "First") || got.HTTPSReady != nil && !*got.HTTPSReady || f.edge.requests.Load() != 1 {
+			t.Fatalf("unexpected HTTPS check for %s: %+v", text, got)
 		}
 		if selected := f.status("--name", "client").SharedPreview; selected == nil || selected.URL != f.preview.URL || selected.Branch != "p-client" || selected.UploadID != got.UploadID {
 			t.Fatalf("unexpected selection %+v", selected)

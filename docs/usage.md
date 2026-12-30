@@ -57,7 +57,7 @@ Local Preview includes your edits, even if you haven't saved a revision. Neither
 
 ## Share a preview
 
-Choose a name for the review link. Check **all** edits first: sharing saves all unignored changes, including added and deleted files, as a revision if needed. Don't include unrelated work. Anyone with the link can see the Shared Preview.
+Choose a name for the review link. Check **all** edits first: sharing saves all unignored changes, including added and deleted files, as a revision if needed. Don't include unrelated work. Anyone with the link can see the Shared Preview unless access is restricted.
 
 ```sh
 pfly share --name client -m "Update the homepage headline"
@@ -66,6 +66,10 @@ pfly share --name client -m "Update the homepage headline"
 The first share creates the preview. Send the link pFly returns. Retrieve it later with `pfly status --name client`. To update it, edit the site and run `pfly share --name client` again. Ask your agent to open `v2` and repeat to show the redesign at the **same URL**. For example, the link could be `https://client.acme.r2ware.app` throughout. The name selects an address, never a version. Other links and your Live Website stay as they were.
 
 Without a name, `pfly share` uses the current branch name when safe. Sharing `main` this way creates a **preview**, such as `https://main.acme.r2ware.app`, not the Live Website. `v2` has its own preview too. If the branch has a slash (`feature/new-header`), the name is reserved or too long, or you're viewing an older revision without a branch, supply a short explicit name such as `client`. A conflicting or disabled address cannot be reused.
+
+When Dash selects the first release for a preview, pFly waits up to 30 seconds (within `--timeout`) to verify HTTPS before reporting the link ready. A protected preview can show a sign-in prompt. Later updates reuse the link without checking HTTPS again.
+
+If pFly reports that the release was selected but HTTPS couldn't be verified, **don't share again to check**. Keep the returned URL and upload ID. Run `pfly status --upload <id>` to inspect that deployment and `pfly status --name client` to check the current selection. Both are read-only. Try the same link in your browser before sending it. In JSON, this nonzero exit has `error.code: "https_not_ready"`, `deploy: "succeeded"` and `https_ready: false`. A verified first link has `https_ready: true`; updates omit the field.
 
 ## Sync with another editor
 
@@ -132,7 +136,7 @@ Only `outcome.state` of `committed` with `outcome.result` of `succeeded` confirm
 | Website | Who sees it | How it updates |
 | --- | --- | --- |
 | Local Preview | You, on your computer | Save edits; `pfly preview` to reopen |
-| Shared Preview | Anyone with the link | `pfly share --name client` for that link |
+| Shared Preview | Anyone with the link unless restricted | `pfly share --name client` for that link |
 | Live Website | Your visitors | `pfly publish` and confirm |
 
 ## AI agents
