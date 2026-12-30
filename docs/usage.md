@@ -63,9 +63,9 @@ Choose a name for the review link. Check **all** edits first: sharing saves all 
 pfly share --name client -m "Update the homepage headline"
 ```
 
-The first share creates the preview. Send the link pFly returns. To update it, edit the site and run `pfly share --name client` again. Ask your agent to open `v2` and repeat to show the redesign at the **same URL**. For example, the link could be `https://acme-client.r2ware.app` throughout. The name selects an address, never a version. Other links and your Live Website stay as they were.
+The first share creates the preview. Send the link pFly returns. Retrieve it later with `pfly status --name client`. To update it, edit the site and run `pfly share --name client` again. Ask your agent to open `v2` and repeat to show the redesign at the **same URL**. For example, the link could be `https://client.acme.r2ware.app` throughout. The name selects an address, never a version. Other links and your Live Website stay as they were.
 
-Without a name, `pfly share` uses the current branch name when safe. Sharing `main` this way creates a **preview**, such as `https://acme-main.r2ware.app`, not the Live Website. `v2` has its own preview too. If the branch has a slash (`feature/new-header`), the name is reserved or too long, or you're viewing an older revision without a branch, supply a short explicit name such as `client`. A conflicting or disabled address cannot be reused.
+Without a name, `pfly share` uses the current branch name when safe. Sharing `main` this way creates a **preview**, such as `https://main.acme.r2ware.app`, not the Live Website. `v2` has its own preview too. If the branch has a slash (`feature/new-header`), the name is reserved or too long, or you're viewing an older revision without a branch, supply a short explicit name such as `client`. A conflicting or disabled address cannot be reused.
 
 ## Sync with another editor
 

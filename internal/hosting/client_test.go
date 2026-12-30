@@ -74,6 +74,26 @@ func TestExactSelectionAndSource(t *testing.T) {
 	}
 }
 
+func TestPreviewSiteLabel(t *testing.T) {
+	for _, site := range []string{"1", strings.Repeat("a", 63)} {
+		name := strings.Repeat("b", 32)
+		dest := Selection{Version: 1, Site: site, Name: name, Branch: "p-key", State: "ready", URL: "https://" + name + "." + site + ".example.org:8443/blog/"}
+		if !ValidPreviewName(site, name) || !dest.valid(site) {
+			t.Fatalf("rejected independent labels: %+v", dest)
+		}
+	}
+	for _, site := range []string{"", "demo-", "-demo", "Demo", "a_b", strings.Repeat("a", 64)} {
+		if ValidPreviewName(site, "client") {
+			t.Fatalf("accepted site %q", site)
+		}
+	}
+	for _, name := range []string{"live", "1", "demo-", "-demo", "Demo", "a_b", strings.Repeat("a", 33)} {
+		if ValidPreviewName("site", name) {
+			t.Fatalf("accepted preview %q", name)
+		}
+	}
+}
+
 func TestPreviewNeverFallsBackOrFollowsRedirects(t *testing.T) {
 	token := "host_" + strings.Repeat("b", 43)
 	for _, tc := range []struct {
@@ -81,6 +101,9 @@ func TestPreviewNeverFallsBackOrFollowsRedirects(t *testing.T) {
 		body   string
 	}{
 		{200, live}, {200, strings.Replace(preview, "review-main", "main", 1)}, {200, strings.Replace(preview, `"name":"main"`, `"name":"other"`, 1)},
+		{200, strings.Replace(preview, "acme-main", "main.demo-", 1)},
+		{200, strings.Replace(preview, "acme-main", strings.Repeat(strings.Repeat("a", 63)+".", 4)+"site", 1)},
+		{200, strings.Replace(preview, "https://", "https://user@", 1)},
 		{200, strings.Replace(preview, "acme", "other", 1)}, {200, strings.Replace(preview, `"generation":12`, `"generation":12,"generation":13`, 1)},
 		{200, strings.Replace(preview, "feature/new-header", token, 1)}, {404, `{"error":{"code":"preview_not_found"}}`}, {307, token}, {500, token},
 	} {

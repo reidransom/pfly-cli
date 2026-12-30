@@ -8,6 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/reidransom/pfly-cli/internal/auth"
 	"github.com/reidransom/pfly-cli/internal/gitx"
 	"github.com/reidransom/pfly-cli/internal/hosting"
 	"github.com/reidransom/pfly-cli/internal/misex"
@@ -35,6 +36,16 @@ func newShareCommand(app *App) *cobra.Command {
 	cmd.Flags().StringVarP(&message, "message", "m", "Update website", "Message for the saved revision")
 	cmd.Flags().DurationVar(&timeout, "timeout", misex.DefaultDeployTimeout, "Maximum time to update the Shared Preview")
 	return cmd
+}
+
+func validatePreview(site, name string) error {
+	if !hosting.ValidPreviewName(site, name) {
+		if !auth.ValidSiteLabel(site) {
+			return NewError("invalid_site_label", "Ask an authorized administrator to rename this site before using Shared Previews.")
+		}
+		return invalidPreviewName()
+	}
+	return nil
 }
 
 func invalidPreviewName() error {
@@ -76,8 +87,8 @@ func (a *App) share(ctx context.Context, r *deploymentReport, dir, message, name
 		if name == "" {
 			name = s.Branch
 		}
-		if !hosting.ValidPreviewName(target.Slug, name) {
-			return invalidPreviewName()
+		if err := validatePreview(target.Slug, name); err != nil {
+			return err
 		}
 		dest, err = w.previewDestination(ctx, s, name, false)
 		create = errors.Is(err, hosting.ErrPreviewNotFound)

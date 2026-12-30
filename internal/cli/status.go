@@ -177,8 +177,11 @@ func (a *App) inspectStatus(ctx context.Context, start, name, uploadID string, t
 			return nil, NewError("name_unsupported", "Only a managed website can check a preview with --name.")
 		}
 		target, err := gitx.ParseRepoTarget(contract.Repository, "")
-		if err != nil || !hosting.ValidPreviewName(target.Slug, name) {
-			return nil, invalidPreviewName()
+		if err != nil {
+			return nil, err
+		}
+		if err := validatePreview(target.Slug, name); err != nil {
+			return nil, err
 		}
 	}
 	m := misex.New(misex.Options{Runner: a.Runner, Printer: a.Printer, MisePath: tools.MisePath, Env: env})

@@ -46,6 +46,19 @@ func TestStarterContract(t *testing.T) {
 	}
 }
 
+func TestStarterSiteLabel(t *testing.T) {
+	for _, site := range []string{"1", strings.Repeat("a", 63)} {
+		if _, err := StarterFiles("https://r2ware.dev", site, "main"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, site := range []string{"", "demo-", "-demo", "Demo", "a_b", strings.Repeat("a", 64)} {
+		if _, err := StarterFiles("https://r2ware.dev", site, "main"); err == nil {
+			t.Fatalf("accepted site %q", site)
+		}
+	}
+}
+
 func TestStarterRejectsInvalidIdentity(t *testing.T) {
 	for _, args := range [][3]string{
 		{"https://user@r2ware.dev", "site", "main"},

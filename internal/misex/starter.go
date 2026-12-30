@@ -4,7 +4,6 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/reidransom/pfly-cli/internal/auth"
 )
@@ -18,7 +17,7 @@ var placeholderPage string
 // StarterFiles returns only the files to commit for one new Dash website branch.
 func StarterFiles(origin, site, branch string) (map[string]string, error) {
 	path := "/git/" + site + ".git"
-	if !auth.ValidDashOrigin(origin) || !auth.ValidRepositoryPath(path) || strings.HasSuffix(site, "-") {
+	if !auth.ValidDashOrigin(origin) || !auth.ValidSiteLabel(site) {
 		return nil, errors.New("use the canonical Dash website repository URL")
 	}
 	var page string

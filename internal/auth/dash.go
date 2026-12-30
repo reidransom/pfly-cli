@@ -13,6 +13,9 @@ var (
 	dnsLabel   = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 )
 
+// ValidSiteLabel checks new sites and preview hosts, not legacy Git paths.
+func ValidSiteLabel(site string) bool { return dnsLabel.MatchString(site) }
+
 // ValidRepositoryPath checks the exact Dash path before any Git URL cleanup.
 func ValidRepositoryPath(path string) bool {
 	return repository.MatchString(path)

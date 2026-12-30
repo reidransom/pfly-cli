@@ -38,6 +38,7 @@ type hostingFixture struct {
 	execx.Runner
 	*shareFixture
 	website string
+	site    string
 	token   string
 	tokens  int
 	helper  func()
@@ -46,9 +47,13 @@ type hostingFixture struct {
 }
 
 func newHostingFixture(t *testing.T, branch string) *hostingFixture {
+	return newHostingSite(t, branch, "site")
+}
+
+func newHostingSite(t *testing.T, branch, site string) *hostingFixture {
 	f := newShareFixture(t, branch)
-	f.write("mise.toml", managedConfig)
-	f.write("project.toml", "[takeoff.default]\nurl = \""+serviceOrigin+"\"\nsite = \"site\"\ndirectory = \"./_site\"\ncdn_prefixes = []\n")
+	f.write("mise.toml", strings.Replace(managedConfig, "/site.git", "/"+site+".git", 1))
+	f.write("project.toml", "[takeoff.default]\nurl = \""+serviceOrigin+"\"\nsite = \""+site+"\"\ndirectory = \"./_site\"\ncdn_prefixes = []\n")
 	f.git("add", ".")
 	f.git("commit", "-m", "Configure hosting")
 	if err := misex.New(misex.Options{Env: f.env}).TrustRoot(t.Context(), f.dir); err != nil {
@@ -59,7 +64,7 @@ func newHostingFixture(t *testing.T, branch string) *hostingFixture {
 	if err := auth.NewStore(path).Upsert(serviceOrigin, auth.Account{Name: "Test User", Email: "test@example.com", UpdatedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	return &hostingFixture{shareFixture: f, website: f.bare}
+	return &hostingFixture{shareFixture: f, website: f.bare, site: site}
 }
 
 func (f *hostingFixture) LookPath(name string) (string, error) {
@@ -97,7 +102,7 @@ func (f *hostingFixture) Run(ctx context.Context, s execx.Spec) (execx.Result, e
 	}
 	res, err := f.Runner.Run(ctx, s)
 	if err == nil && slices.Contains(s.Args, "get-url") && res.Stdout == f.website+"\n" {
-		res.Stdout = serviceOrigin + "/git/site.git\n"
+		res.Stdout = serviceOrigin + "/git/" + firstNonEmpty(f.site, "site") + ".git\n"
 	}
 	return res, err
 }
@@ -139,6 +144,29 @@ func (f *hostingFixture) status(args ...string) statusReport {
 
 const externalPath = "/api/v1/sites/site/external/"
 const emptyLive = `{"version":1,"site":"site","branch":"main","name":"","url":"https://live.example.org","generation":0,"release_id":null,"upload_id":null,"state":"ready","source":null}`
+
+func TestLegacySiteLabel(t *testing.T) {
+	f := newHostingSite(t, "main", "demo-")
+	f.serve = func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.RequestURI() != "/api/v1/sites/demo-/external/selection?branch=main" {
+			t.Fatalf("unexpected request %s", r.URL)
+		}
+		fmt.Fprint(w, strings.Replace(emptyLive, `"site":"site"`, `"site":"demo-"`, 1))
+	}
+	f.write("index.html", "unsaved")
+	before := f.git("rev-parse", "HEAD")
+	for _, cmd := range []string{"share", "status"} {
+		if code, out, diag := f.invoke(cmd, "--name", "client", "--json"); code == 0 || !strings.Contains(out, "authorized administrator to rename") {
+			t.Fatalf("%s: %s %s", cmd, out, diag)
+		}
+	}
+	if f.tokens != 0 || f.git("rev-parse", "HEAD") != before || runGitOrFail(t, f.env, f.website, "rev-parse", "main") != f.base {
+		t.Fatal("attempted deployment")
+	}
+	if got := f.status(); got.SharedPreview != nil || got.LiveWebsite == nil || got.LiveWebsite.URL != "https://live.example.org" {
+		t.Fatalf("lost legacy live site: %+v", got)
+	}
+}
 
 func TestManagedStatusAndOriginalOutcome(t *testing.T) {
 	f := newHostingFixture(t, "main")

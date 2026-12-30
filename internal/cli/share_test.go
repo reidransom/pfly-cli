@@ -138,6 +138,9 @@ func TestShareNamedPreview(t *testing.T) {
 		if !created || code != 0 || got.URL != f.preview.URL || !got.CommitCreated || got.LiveWebsiteChanged == nil || *got.LiveWebsiteChanged || f.built != text || f.recorded.SourceBranch != f.git("branch", "--show-current") || runGitOrFail(t, f.env, f.bare, "show-ref") != f.base+" refs/heads/main" || f.git("rev-parse", "--abbrev-ref", "main@{upstream}") != "origin/main" {
 			t.Fatalf("share: %+v %+v %q", got, got.Error, f.built)
 		}
+		if selected := f.status("--name", "client").SharedPreview; selected == nil || selected.URL != f.preview.URL || selected.Branch != "p-client" || selected.UploadID != got.UploadID {
+			t.Fatalf("unexpected selection %+v", selected)
+		}
 	}
 	f.git("tag", "-a", "earlier", "-m", "earlier", "main^")
 	f.git("switch", "--detach", "refs/tags/earlier")

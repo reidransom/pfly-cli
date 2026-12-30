@@ -25,7 +25,7 @@ var (
 func ValidBranch(key string) bool { return key != "live" && branchLabel.MatchString(key) }
 
 func ValidPreviewName(site, name string) bool {
-	return ValidBranch(name) && len(site)+1+len(name) <= 63
+	return auth.ValidSiteLabel(site) && ValidBranch(name)
 }
 
 func ValidUploadID(id string) bool { return uuid.MatchString(id) }

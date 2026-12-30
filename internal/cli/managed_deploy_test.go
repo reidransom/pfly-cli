@@ -32,7 +32,7 @@ func newDeployFixture(t *testing.T, branch string) *deployFixture {
 	if err := json.Unmarshal([]byte(emptyLive), &f.live); err != nil {
 		t.Fatal(err)
 	}
-	f.preview = hosting.Selection{Version: 1, Site: "site", Branch: "p-client", Name: "client", URL: "https://site-client.example.org:8443/blog/", State: "ready"}
+	f.preview = hosting.Selection{Version: 1, Site: "site", Branch: "p-client", Name: "client", URL: "https://client.site.example.org:8443/blog/", State: "ready"}
 	f.serve = f.handle
 	f.takeoff = f.transfer
 	return f
