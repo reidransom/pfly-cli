@@ -11,11 +11,14 @@ import (
 	"github.com/reidransom/pfly-cli/internal/execx"
 )
 
-// The push advertisement can differ from our initial discovery. Require two
-// creations (not even an up-to-date ref) and check for other refs immediately
-// before sending the pack. Atomic receive-pack then guards both old OIDs.
+const initRemote = "pfly-init"
+
+// Check Git's actual push destination and both advertised old IDs. Only
+// the guarded receiver can exclude a competing write after ls-remote.
 const initPrePush = `#!/bin/sh
 set -eu
+[ "$2" = "$(git remote get-url origin)/require-empty" ] || exit 1
+[ "$2" = "$(git remote get-url --push --all pfly-init)" ] || exit 1
 count=0
 while read -r local_ref local_oid remote_ref old_oid; do
   case "$old_oid" in ''|*[!0]*) exit 1 ;; esac
@@ -29,6 +32,10 @@ git ls-remote --exit-code origin >/dev/null && exit 1
 // InitWebsite builds two root commits privately, then installs a main checkout
 // only after both branches are verified on the website. Never reuse a checkout.
 func (c *Client) InitWebsite(ctx context.Context, dir, repository string, main, placeholder map[string]string) error {
+	target, err := ParseRepoTarget(repository, DefaultOrigin)
+	if err != nil || target.Kind != TargetKindHTTPS || repository != target.Origin+"/git/"+target.Slug+".git" {
+		return newError(CodeInvalidRepoTarget, ErrInvalidRepoTarget, "Use a canonical HTTPS website repository.", "")
+	}
 	for _, key := range []string{"GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_NAMESPACE"} {
 		if _, set := execx.EnvValue(c.env, key); set {
 			return newError(CodeInvalidRepoTarget, ErrInvalidRepoTarget, "Unset "+key+" before initializing a new website.", "")
@@ -61,6 +68,19 @@ func (c *Client) InitWebsite(ctx context.Context, dir, repository string, main, 
 		return newError(CodeGitCommand, ErrGitCommand, "Could not verify an empty website repository. Check access and existing branches and tags before initializing.", "")
 	}
 
+	// A temporary named remote lets Git resolve insteadOf and pushInsteadOf
+	// exactly as it will for the push, without changing origin.
+	guarded := repository + "/require-empty"
+	if _, err := c.runGit(ctx, stage, "remote", "add", initRemote, guarded); err != nil {
+		return err
+	}
+	if dest, err := c.pushDestination(ctx, stage, initRemote); err != nil || dest != guarded {
+		return newError(CodePushDestination, ErrPushDestination, "The initialization destination was changed by Git configuration.", "")
+	}
+	if !c.supportsGuardedInit(ctx, stage, guarded) {
+		return newError(CodeGitCommand, ErrGitCommand, "Could not verify guarded initialization support. Check Git access and ask your administrator to verify server support.", "")
+	}
+
 	placeholderID, err := c.starterCommit(ctx, stage, "placeholder", placeholder)
 	if err != nil {
 		return err
@@ -83,14 +103,33 @@ func (c *Client) InitWebsite(ctx context.Context, dir, repository string, main, 
 	if dest, err := c.PushDestination(ctx, stage); err != nil || dest != repository {
 		return workspaceChanged()
 	}
-	if _, err := c.execGit(ctx, stage, "-c", "core.hooksPath="+tmp, "-c", "remote.origin.mirror=false",
-		"push", "--atomic", "--no-follow-tags", "--recurse-submodules=no", "--set-upstream", DefaultRemote,
+	if dest, err := c.pushDestination(ctx, stage, initRemote); err != nil || dest != guarded {
+		return workspaceChanged()
+	}
+	// libcurl can replay a POST on a reused connection if the reply is
+	// lost. Close discovery's HTTP/1.1 connection before the only write.
+	httpConfig := "http." + guarded + "."
+	if _, err := c.execGit(ctx, stage, "-c", "core.hooksPath="+tmp, "-c", "remote."+initRemote+".mirror=false",
+		"-c", httpConfig+"followRedirects=false", "-c", httpConfig+"version=HTTP/1.1",
+		"-c", httpConfig+"extraHeader=Connection: close",
+		"push", "--atomic", "-o", "walgit.require-empty=1", "--no-follow-tags", "--recurse-submodules=no", initRemote,
 		"refs/heads/main:refs/heads/main", "refs/heads/placeholder:refs/heads/placeholder"); err != nil {
 		return newError(CodePushUnknown, ErrPushUnknown, "Could not confirm atomic initialization. Inspect the website repository before trying again.", "")
 	}
 	refs, err = c.execGit(ctx, stage, "ls-remote", "--refs", "--sort=refname", DefaultRemote)
 	if err != nil || refs.Stdout != mainID+"\trefs/heads/main\n"+placeholderID+"\trefs/heads/placeholder\n" {
 		return newError(CodePushUnknown, ErrPushUnknown, "Could not verify both new branches. Inspect the website repository before trying again.", "")
+	}
+	if _, err := c.runGit(ctx, stage, "remote", "remove", initRemote); err != nil {
+		return err
+	}
+	for _, branch := range []string{"main", "placeholder"} {
+		if _, err := c.runGit(ctx, stage, "update-ref", "refs/remotes/origin/"+branch, "refs/heads/"+branch); err != nil {
+			return err
+		}
+		if _, err := c.runGit(ctx, stage, "branch", "--set-upstream-to=origin/"+branch, branch); err != nil {
+			return err
+		}
 	}
 	if err := os.Rename(stage, dir); err != nil {
 		return wrapError(CodeTargetNotEmpty, ErrTargetNotEmpty, err, "The website was initialized online. Use pfly open with a new folder.", "")

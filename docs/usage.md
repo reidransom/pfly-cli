@@ -29,6 +29,10 @@ pfly preview
 
 Choose a new folder. Initialization saves two independent versions online: the website starter (`main`) and Coming Soon (`placeholder`). It leaves you on `main`. Nothing is shared or published. Ask your agent to show Coming Soon when you want to see it. If another writer has already started the site, open it instead. A missing folder or unavailable remote is not proof the website is empty.
 
+The server must support checking that the repository is still empty when it saves both versions together. If pFly cannot verify support, check your Git access and ask your administrator to check the server. It won't try an ordinary push instead.
+
+If the connection drops or pFly cannot confirm the result, **don't retry blindly**. Inspect `git ls-remote --refs https://r2ware.dev/git/acme.git` (using your own URL). If both starters were saved, use `pfly open` in a new folder. If you see other work, check with its author. Only initialize again after confirming that the repository is still empty.
+
 ### Sign in to Dash
 
 Sign in when prompted or run `pfly login`. Use `pfly login --origin https://team.r2ware.dev:8443` for a custom service address. Sign in fresh after upgrading from an older session. There is **one sign-in**, with no choice of access level. It identifies you; it doesn't approve a publication.
